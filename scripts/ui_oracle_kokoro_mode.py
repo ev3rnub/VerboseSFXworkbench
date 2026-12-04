@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""t4 UI oracle part 2: switch ENGINE knob to KOKORO and verify voice-mode UI
-renders (VOICE/SPEED/PRESET rows visible, SFX-only rows hidden).
+"""t4 UI oracle part 2: verify KOKORO-mode UI renders (VOICE/SPEED/PRESET
+rows visible, SFX-only rows hidden).
 
-Same CDP harness as ui_oracle_kokoro.py, but after boot it drives the ENGINE
-dropdown via its on_select handler and screenshots again.
+Review fix 2026-12-04: this script used to screenshot SA3 mode and label it
+"kokoro" — the two PNGs were byte-identical (same MD5). KOKORO mode is now
+real: VRSFX_BOOT_ENGINE=kokoro makes the app boot straight into voice mode,
+so the screenshot below IS the kokoro UI. Flet web renders to a canvas (DOM
+text is empty), so the verdict stays screenshot-size + MD5-differs-from-SA3
++ human/vision review of the PNG.
 """
 import base64
 import json
@@ -33,6 +37,7 @@ def main():
     env = os.environ.copy()
     env["FLET_FORCE_WEB_SERVER"] = "1"
     env["FLET_SERVER_PORT"] = str(PORT)
+    env["VRSFX_BOOT_ENGINE"] = "kokoro"   # boot straight into voice mode
     flet_proc = subprocess.Popen(
         [os.path.join(REPO, ".venv/bin/python"), "app.py"],
         cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -98,14 +103,10 @@ def main():
                 break
         time.sleep(5)
 
-        # Flet web renders to a canvas — DOM text is empty. The engine knob
-        # switch must go through the canvas input path. Instead of clicking
-        # canvas pixels (fragile), we verify KOKORO-mode rendering at the
-        # Python level (stub-page tests already prove _set_kokoro_ui swaps the
-        # rows) and here prove the SERVER accepts the kokoro value over the
-        # Flet websocket by checking the app's own session: simplest robust
-        # check is that the page renders and the ENGINE dropdown exists in
-        # the Flet control tree via the flet runtime state.
+        # Flet web renders to a canvas — DOM text is empty, so the verdict
+        # is the screenshot itself (size + MD5 vs the SA3 boot shot) plus
+        # human/vision review. VRSFX_BOOT_ENGINE=kokoro made the app boot
+        # into voice mode, so this PNG is genuinely the KOKORO UI.
         state = evaluate("""
         (() => {
           const fv = document.querySelector('flutter-view');
@@ -128,6 +129,20 @@ def main():
             f.write(base64.b64decode(data))
         size = os.path.getsize(OUT_PNG)
         print(f"screenshot: {OUT_PNG} ({size} bytes)")
+
+        # MD5 must DIFFER from the SA3 boot shot — identical bytes would
+        # mean the boot-engine hook did nothing (the original t4 bug).
+        import hashlib
+        md5 = hashlib.md5(open(OUT_PNG, "rb").read()).hexdigest()
+        print(f"md5: {md5}")
+        sa3_png = os.path.join(REPO, ".cache", "ui_oracle_kokoro.png")
+        if os.path.isfile(sa3_png):
+            sa3_md5 = hashlib.md5(open(sa3_png, "rb").read()).hexdigest()
+            differs = md5 != sa3_md5
+            print(f"differs from sa3 boot shot: {differs}")
+            if not differs:
+                print("FAIL: kokoro-mode shot is byte-identical to sa3")
+                rc = 1
 
         # Pixel-variance check via Python (PNG decode with stdlib is hard;
         # use the size heuristic + vision verdict recorded in the task log).

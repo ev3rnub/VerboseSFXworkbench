@@ -59,7 +59,8 @@ Three interchangeable backends, selected with the **ENGINE** knob:
 | Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile | ~0.2 s per short phrase (warm) |
 
 **KOKORO mode** swaps the knob stack: LEN/STEPS/N/CFG/SEED rows hide, and
-**VOICE** (54 language/gender IDs, refreshed live from `GET /v1/voices`;
+**VOICE** (English-only: 28 American/British IDs — other server languages
+filtered out per Chad 2026-12-04; refreshed live from `GET /v1/voices`;
 static fallback list if the server is down), **SPEED** (0.5–1.5×),
 **PRESET** (named voice presets — see below) and **TEXT** (quick
 speech-text fillers) appear. The prompt hint/tooltip swap to speech-text
@@ -114,6 +115,12 @@ machine, so it is intentionally not used.
 On first GENERATE the engine cold-loads (a one-time compile front-loads the
 first call); repeats stay warm. **STOP** kills the resident host so the next
 GENERATE reloads it cleanly.
+
+Env overrides: `VRSFX_KOKORO_URL` (voice server, default
+`http://127.0.0.1:8770`) and `VRSFX_BOOT_ENGINE=kokoro|sa3|moss` (boot
+straight into an engine — used by the headless UI oracle). The SFX-side
+overrides (`VRSFX_DEVICE`, `VRSFX_LOAD_TIMEOUT`, `VRSFX_OMLX_URL`,
+`VRSFX_TITLE_MODEL`, `VRSFX_MOSS_DIR`) are documented in their sections.
 
 ## Using it
 

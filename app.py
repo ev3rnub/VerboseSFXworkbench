@@ -100,9 +100,20 @@ ENGINE_LABELS = ["SA3 · small-sfx (torch)", "MOSS · v2.0 (MLX)",
                  "KOKORO · voice (TTS)"]
 ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss", "kokoro")))
 
-# Static fallback voice list (54 IDs, same set as GET /v1/voices on the
-# local Kokoro-82M server). Used when the server is down or slow; the
-# dropdown is refreshed from the live server on every switch to kokoro.
+# Static fallback voice list — ENGLISH ONLY (Chad 2026-12-04): the app
+# shows American (a*) and British (b*) Kokoro voices; other languages are
+# filtered out of both the live list and this fallback. 28 ids = the
+# English subset of the local Kokoro-82M server's GET /v1/voices (the
+# server still ships 54 across 9 languages — filtering is app-level).
+# Parity with the live server's English subset: scripts/check_voice_fallback.py.
+VOICE_LANG_WHITELIST = ("a", "b")   # a = American English, b = British English
+
+
+def english_voices(vids):
+    """Keep only English voice ids (first letter a/b)."""
+    return [v for v in vids if v[:1] in VOICE_LANG_WHITELIST]
+
+
 VOICE_FALLBACK = [
     "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica",
     "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
@@ -110,12 +121,6 @@ VOICE_FALLBACK = [
     "am_onyx", "am_puck", "am_santa",
     "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
     "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
-    "ef_dora", "em_alex", "em_santa",
-    "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
-    "if_sara", "im_nicola",
-    "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo",
-    "pf_dora", "pm_alex", "pm_santa",
-    "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_yunjian", "zm_yunyang",
 ]
 SPEED_LABELS = [f"{s:g}x" for s in config.SPEED_OPTIONS]
 # prompt defaults swap per engine — SFX recipe vs speech text (t2)
@@ -292,6 +297,8 @@ class App:
         # A stale in-flight generate_voice() result that no longer carries
         # the token at delivery time is discarded (never hits history).
         self._gen_token = 0
+        self._sfx_prompt_saved = None  # review fix: SFX prompt survives a
+                                       # kokoro round-trip (greeting swap)
         self._voice_list_lock = threading.Lock()  # guards _voice_list
         self._voice_list = None    # None => not fetched yet (lazy on switch)
 
@@ -406,9 +413,9 @@ class App:
             "VOICE", voice_default, VOICE_FALLBACK)
         self.voice_row.visible = False   # kokoro-only rows
         self.voice_row.tooltip = (
-            "Kokoro voice ID — first letter = language (a en-us, b en-gb, "
-            "e es, f fr, h hi, i it, j ja, p pt-br, z zh), second = gender "
-            "(f/m). Options refresh from the live server on switch.")
+            "Kokoro voice ID — ENGLISH ONLY (Chad 2026-12-04): a* = "
+            "American English, b* = British English; second letter = "
+            "gender (f/m). Options refresh from the live server on switch.")
         speed_default = next((l for l, v in zip(SPEED_LABELS,
                                                 config.SPEED_OPTIONS)
                               if v == 1.0), "1x")
@@ -453,7 +460,12 @@ class App:
             [ft.Text("NAME", size=9, color=MUT, font_family=MONO,
                      width=70), self.vpreset_name, self.vpreset_save,
              self.vpreset_delete],
-            spacing=4, wrap=True,
+            # NO wrap=True here: flet-web Wrap + expand=True TextField =
+            # the field explodes into a full-panel light-gray box and the
+            # SAVE/DEL buttons vanish (variant-matrix repro 2026-12-04;
+            # V2 no-wrap+height36 renders correctly). Buttons-only rows
+            # (GENERATE row) keep wrap — they have no expand field.
+            spacing=4,
             vertical_alignment=ft.CrossAxisAlignment.CENTER)
         self.vpreset_name_row.visible = False
         self.vpreset_dd.on_select = lambda e: self._apply_voice_preset()
@@ -647,6 +659,20 @@ class App:
             self.page.update()
         except Exception:
             pass
+        # Review fix (t4 oracle gap): boot straight into a given engine —
+        # VRSFX_BOOT_ENGINE=kokoro|sa3|moss. The UI oracle uses this to
+        # render KOKORO mode for real (it previously screenshotted SA3 mode
+        # and labelled it kokoro — byte-identical PNGs).
+        boot_engine = os.environ.get("VRSFX_BOOT_ENGINE", "").strip().lower()
+        if (boot_engine in ENGINE_LABEL_TO_ID.values()
+                and boot_engine != self._backend):
+            boot_label = next(l for l, b in ENGINE_LABEL_TO_ID.items()
+                              if b == boot_engine)
+            try:
+                self._do_switch_engine(boot_engine, boot_label)
+            except Exception:
+                import traceback
+                traceback.print_exc()
 
     # ---------- helpers ----------
     def empty_lane(self):
@@ -1084,7 +1110,34 @@ class App:
                     backend=backend)
                 self.engine.set_sink(self.on_engine_event)
                 self.engine.start_worker()
+        if backend == "kokoro" and not was_kokoro:
+            # review fix 2026-12-04: remember the SFX prompt BEFORE the
+            # greeting text overwrites it; the switch back restores it
+            try:
+                self._sfx_prompt_saved = self.prompt.value
+            except Exception:
+                pass
+        # review fix 2026-12-04: keep the ENGINE knob's displayed value in
+        # sync even when the switch did NOT come from the dropdown (the
+        # VRSFX_BOOT_ENGINE boot hook). A stale knob label makes generate()'s
+        # _sync_engine safety net silently flip back to the old backend.
+        # In the normal click flow eng_dd.value already equals label, so
+        # this is a no-op there.
+        try:
+            if self.eng_dd.value != label:
+                self.eng_dd.value = label
+                self.eng_dd.update()
+        except Exception:
+            pass
         self._set_kokoro_ui(backend == "kokoro")
+        if was_kokoro and backend != "kokoro":
+            saved = getattr(self, "_sfx_prompt_saved", None)
+            if saved is not None:
+                try:
+                    self.prompt.value = saved
+                    self.prompt.update()
+                except Exception:
+                    pass
         self._apply_backend_knobs()
         self.toast(f"engine: {label}")
 
@@ -1176,10 +1229,13 @@ class App:
         voice = p.get("voice")
         speed = p.get("speed")
         vids = list(self._voice_list or [])
+        voice_applied = False
         if vids and voice in vids:
             self.voice_dd.value = voice
-        elif voice and voice not in vids and not vids:
+            voice_applied = True
+        elif voice and not vids:
             self.voice_dd.value = voice
+            voice_applied = True
         if isinstance(speed, (int, float)):
             label = f"{speed:g}x"
             if label in SPEED_LABELS:
@@ -1189,7 +1245,9 @@ class App:
             self.speed_dd.update()
         except Exception:
             pass
-        self.toast(f"voice preset: {name} · {voice} · {speed}x")
+        note = ("" if voice_applied
+                else "  (voice not in English list — kept current)")
+        self.toast(f"voice preset: {name} · {voice} · {speed}x{note}")
 
     def _speed_label(self):
         """Current SPEED knob as a float (label like '1.25x' -> 1.25)."""
@@ -1251,14 +1309,16 @@ class App:
         self.toast(f"preset deleted: {name}")
 
     def _refresh_voice_list(self):
-        """Fetch live voice list from GET /v1/voices; fall back to static."""
+        """Fetch live voice list from GET /v1/voices; fall back to static.
+        English-only (Chad 2026-12-04): a*/b* ids survive, other languages
+        are filtered out of the live list before it reaches the dropdown."""
         try:
-            vids = voice_client.voices()
+            vids = english_voices(voice_client.voices())
             if not vids:
-                raise ValueError("empty voice list")
+                raise ValueError("no english voices in server list")
         except Exception as e:
             self.toast(f"voice list: using fallback ({type(e).__name__})")
-            vids = VOICE_FALLBACK
+            vids = list(VOICE_FALLBACK)
         with self._voice_list_lock:
             self._voice_list = vids
         # preserve current selection if still valid

@@ -328,8 +328,10 @@ with measured facts tagged [VERIFIED].
   plain wavs; `_tl_combine` resamples 24 kHz mono → 44.1 kHz stereo.
 - **UI knob swap:** `_set_kokoro_ui(on)` shows VOICE/SPEED/PRESET rows, hides
   LEN/STEPS/N/CFG/SEED/SEED-MODE rows, swaps prompt hint/tooltip. Voice list
-  refreshes from `GET /v1/voices` on every engine switch; static fallback list
-  (54 IDs) + toast if server down.
+  refreshes from `GET /v1/voices` on every engine switch; ENGLISH-ONLY
+  filter (a*/b* ids — Chad decision 2026-12-04; the server still ships 54
+  across 9 languages, filtering is app-level in `english_voices()`); static
+  fallback list (28 English IDs) + toast if server down.
 - **Generation-token guard:** `self._gen_token` bumped on STOP (`stop_all`),
   engine switch (`_do_switch_engine`), shutdown, and each new voice job.
   `_voice_result` checks the token at delivery — stale results discarded, their
@@ -356,10 +358,15 @@ with measured facts tagged [VERIFIED].
 - **Engine switch cost:** switching to KOKORO stops the SFX engine host
   (frees ~5 GB resident torch); switching back restarts it (cold load as always).
 - **UI rendering (headless oracle):** `FLET_FORCE_WEB_SERVER=1` + Chrome CDP
-  screenshot verified KOKORO mode renders correctly (73,719 bytes > 30 KB
-  threshold = structured UI, not gray/blank box). All controls visible: ENGINE
-  dropdown, prompt field, GENERATE button, WORKBENCH lane, CONTEXT history,
-  TIMELINE band. (Per the sfx-verbose-sfx skill's windowless-UI-test pattern.)
+  screenshot. Corrected same-day in review: the first oracle run labelled an
+  SA3-mode capture as "kokoro" (73,719 bytes, byte-identical MD5 to the boot
+  shot — the script never switched engines). Real verification now boots via
+  the `VRSFX_BOOT_ENGINE=kokoro` env hook; the re-run captured genuine
+  KOKORO mode (75,578 bytes, differing MD5; the oracle now FAILS on
+  byte-identical shots): ENGINE = "KOKORO · voice (TTS)", VOICE/SPEED/PRESET/
+  NAME rows visible, LEN/STEPS/N/CFG/SEED hidden, greeting speech text in the
+  prompt, no gray boxes or clipped controls (vision-checked).
+  (Per the sfx-verbose-sfx skill's windowless-UI-test pattern.)
 
 ### 14.3 Test coverage
 
@@ -385,6 +392,17 @@ Live smoke tests (require Kokoro server on :8770):
 - `scripts/smoke_voice.py` — health, voices, synthesize, wav decode + rms.
 - `scripts/smoke_voice_2.py` — second voice (bm_george) for timbre verification.
 - `scripts/verify_timeline_voice.py` — voice + SA3 → 44.1 kHz stereo render.
+- `scripts/check_voice_fallback.py` — `VOICE_FALLBACK` parity against the live
+  `/v1/voices` set. Review fix: t2 shipped a 51-id fallback including one
+  bogus id (`zf_yunjian`; real id `zm_yunjian`) while claiming "same set";
+  now 54/54 exact. SKIPs (exit 0) when the server is down.
+
+Review fixes (2026-12-04, post-t4): fallback list corrected; SFX prompt
+survives a kokoro round-trip (saved before the greeting swap, restored on
+switch-back); `VRSFX_BOOT_ENGINE` env hook boots straight into an engine and
+keeps the ENGINE knob's displayed value in sync (a stale knob label made
+generate()'s `_sync_engine` safety net silently flip back); oracle MD5-diff
+guard; all four behaviors pinned as permanent checks in `test_kokoro_ui.py`.
 
 ### 14.4 Non-goals (updated)
 

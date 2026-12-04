@@ -43,6 +43,9 @@ import voice_client  # noqa: E402
 import history_store  # noqa: E402
 
 FAKE_VOICES = ["af_heart", "af_bella", "am_michael", "bf_emma", "jf_nezumi"]
+# the app filters to English-only (a*/b*) before the dropdown — jf_nezumi
+# in the fake server list exists precisely to prove that filter works
+FAKE_VOICES_EN = [v for v in FAKE_VOICES if v[:1] in ("a", "b")]
 
 
 def make_wav(seconds=1.0, sr=24000):
@@ -210,13 +213,23 @@ def main():
 
         # ---------- 1. switch to kokoro ----------
         print("\nswitch to kokoro:")
+        # review fix 2026-12-04: the SFX prompt must survive the kokoro
+        # round-trip (the greeting swap used to destroy it permanently)
+        a.prompt.value = "review: sfx prompt round-trip"
         a.eng_dd.value = app_mod.ENGINE_LABELS[2]
         a.switch_engine()
         check("backend == kokoro", a._backend == "kokoro")
-        check("voice list fetched live",
-              a._voice_list == FAKE_VOICES, f"got {a._voice_list}")
+        check("knob synced on switch",
+              a.eng_dd.value == app_mod.ENGINE_LABELS[2])
+        check("greeting replaced the SFX prompt",
+              a.prompt.value == a.preset_texts["greeting"],
+              f"got {a.prompt.value!r}")
+        check("voice list fetched live (english-only filter)",
+              a._voice_list == FAKE_VOICES_EN, f"got {a._voice_list}")
+        check("non-english voice filtered out",
+              "jf_nezumi" not in a._voice_list)
         check("voice dropdown options replaced",
-              [o.key for o in a.voice_dd.options] == FAKE_VOICES,
+              [o.key for o in a.voice_dd.options] == FAKE_VOICES_EN,
               f"got {[o.key for o in a.voice_dd.options]}")
         check("voice row visible", a.voice_row.visible)
         check("speed row visible", a.speed_row.visible)
@@ -328,6 +341,9 @@ def main():
                   a.voice_row, a.speed_row, a.preset_row)))
         check("prompt hint restored", a.prompt.hint_text == app_mod.SFX_HINT)
         check("prompt tooltip restored", a.prompt.tooltip == app_mod.SFX_TOOLTIP)
+        check("sfx prompt restored after round-trip",
+              a.prompt.value == "review: sfx prompt round-trip",
+              f"got {a.prompt.value!r}")
         check("sa3 engine client restarted", a.engine.worker_started >= 1)
 
         # ---------- 7. error path: server down ----------
@@ -347,6 +363,25 @@ def main():
         a.preset_dd.value = "count"
         a._apply_preset()
         check("preset fills prompt", a.prompt.value == a.preset_texts["count"])
+
+        # ---------- review fix: VRSFX_BOOT_ENGINE hook ----------
+        print("\nboot hook:")
+        voice_client.KOKORO_BASE_URL = f"http://127.0.0.1:{port}"  # live fake
+        os.environ["VRSFX_BOOT_ENGINE"] = "kokoro"
+        try:
+            a_boot, _ = build_app()
+            check("boot hook: backend == kokoro", a_boot._backend == "kokoro")
+            check("boot hook: knob shows KOKORO",
+                  a_boot.eng_dd.value == app_mod.ENGINE_LABELS[2])
+            check("boot hook: voice rows visible, SFX rows hidden",
+                  a_boot.voice_row.visible and not a_boot.len_row.visible)
+            check("boot hook: voice list refreshed live (english-only)",
+                  a_boot._voice_list == FAKE_VOICES_EN,
+                  f"got {a_boot._voice_list[:3] if a_boot._voice_list else None}")
+        finally:
+            os.environ.pop("VRSFX_BOOT_ENGINE", None)
+        a_plain, _ = build_app()
+        check("no hook: backend defaults to sa3", a_plain._backend == "sa3")
 
     finally:
         server.shutdown()
