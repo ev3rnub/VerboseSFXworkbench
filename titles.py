@@ -13,9 +13,10 @@ import urllib.request
 import config
 
 SYSTEM = ("You name sound-effect clips. Given a text prompt describing a "
-          "sound, reply with ONLY a 2-4 word title. No quotes, no ending "
-          "punctuation, no explanation. Example — prompt: 'metallic clang, "
-          "reverb tail' -> Metallic Clang Tail")
+          "sound, reply with ONLY a 2-4 word title on ONE line. No quotes, "
+          "no alternatives, no 'Or:', no ending punctuation, no "
+          "explanation. Example — prompt: 'metallic clang, reverb tail' -> "
+          "Metallic Clang Tail")
 
 
 def title_for(prompt: str, timeout: float | None = None, opener=None) -> str:
@@ -32,7 +33,7 @@ def title_for(prompt: str, timeout: float | None = None, opener=None) -> str:
         "model": config.TITLE_MODEL,
         "messages": [{"role": "system", "content": SYSTEM},
                      {"role": "user", "content": prompt[:400]}],
-        "max_tokens": 16,
+        "max_tokens": 24,
         "temperature": 0.2,
         "stream": False,
     }).encode("utf-8")
@@ -48,7 +49,13 @@ def title_for(prompt: str, timeout: float | None = None, opener=None) -> str:
         text = data["choices"][0]["message"]["content"] or ""
     except Exception:
         return ""
-    text = re.sub(r"[\"'`\n\r]+", " ", text).strip()
+    # first line only — models sometimes append "Or: <alt>" variants
+    text = text.strip().splitlines()[0] if text.strip() else ""
+    text = re.sub(r"[\"'`]+", " ", text).strip()
+    # refuse anything that smells like alternatives / explanation, not a title
+    if not text or re.search(r"\b(or|aka|note:|here|option)\b", text,
+                             re.IGNORECASE):
+        return ""
     words = text.split()
     if not words or len(words) > 6:
         return ""                      # rambling or empty -> keep prompt

@@ -1048,6 +1048,7 @@ class App:
                 history_store.set_title(self.hist, clip_id, t)
             self.reload_history()
         except Exception:
+            import traceback
             traceback.print_exc()
 
     # ---------- keyboard (R10/§7.1 state machine) ----------
