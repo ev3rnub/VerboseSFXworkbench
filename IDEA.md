@@ -1,0 +1,311 @@
+# Idea: VerboseSFX – Text-to-Sound FX Generator (local Stable Audio engines)
+
+*Rev 0.4 — 2026-12-03 (evening). Rev 0.3's blockers B1/B2 are CLOSED: E1
+runs end-to-end on this Mac and `scripts/smoke_engine.py` returns
+**RESULT: PASS** (exit 0) with measured timings (repeated through four
+runs; the fourth ran after doc edits to prove the script itself) — see §12.0. E1 default is
+CONFIRMED, not assumed. Rev 0.3's "gating 403" note in §3 was true at
+audit time and is now historical: the invalid placeholder token was
+replaced (rotated in HF settings) and gated access granted. Evidence tags
+unchanged: [VERIFIED] = executed here; [VERIFIED-VIA]; [UNVERIFIED].*
+
+## 0. Two decisions to make first (BLOCKERS — both CLOSED)
+
+**B1 — SA3 engine shape (CLOSED → local E1).** The CUDA-only note in the
+docs was **stale**: the installed `stable-audio-3` lib auto-selects **MPS
+when CUDA is absent** and runs on this M3 Max. Confirmed by execution
+(§12.0): full `smoke_engine.py` passed on `device="mps"`, f16, with no API
+key anywhere. The two candidates (local lib vs hosted API) — **local
+won** on every axis: API was slower (14–25 s/clip vs ~2–4 s local),
+ignored the seed, and its batch mode shipped silent garbage. API stays
+parked (§13), not in V1.
+
+**B2 — oMLX memory_guard co-existence (CLOSED).** `memory_guard_custom_ceiling_gb`
+is 96.0 in `~/.omlx/settings.json` (raised during everstory work; root
+cause of the old VQA freeze already fixed there — see §10 for the one
+lesson that incident bequeathed to this app). Co-existence is *moot* for
+the main path: the engine is **torch/MPS**, not an oMLX model. Decision
+kept: the resident engine host is a **one-shot dedicated worker**, never
+the running oMLX server (port 8000) — keeps VQA's play and SFX's render
+from competing for memory or hanging each other's clock.
+
+## 1. Concept
+
+A **Mac-local** tool for generating short SFX from text prompts.
+**Mac-only by design** (Apple-Silicon-first; Linux/Windows deliberately out
+of scope). No subscription; local engines (see §0/§3 for the one
+API-shaped exception).
+
+Users can: pick engine + its *real* parameters, preview inline, export to a
+DAW-ready folder layout, keep history with parameter snapshots, re-generate
+similar. **Iteration speed is the product** (prompt → listen → nudge → export).
+
+## 2. Target users and model limits
+
+- Indie game devs (foley/impacts/UI/loops), video editors (whoosh/riser/
+  glitch), app designers (pings/clicks), prototypers.
+- **Explicit non-goals (show in UI):** not for speech/voice (all engines);
+  short UI clicks (100–300 ms) may be noisy/clipped; draft quality, not
+  final game-ready audio.
+
+## 3. Engines (V1 = one engine, default `small-sfx` — CONFIRMED running)
+
+- **E1 — `stable-audio-3` lib. [VERIFIED — ran end-to-end here, §12.0].**
+  `StableAudioModel.from_pretrained` picks MPS without CUDA;
+  `generate(...)` accepts `prompt, negative_prompt, duration, steps,
+  cfg_scale, seed, batch_size` (+ `init_audio`, `lora`).
+  - **Weights, as installed [VERIFIED]:** everything lives under
+    `~/.cache/huggingface/hub/models--stabilityai--stable-audio-3-small-sfx/`:
+    `model.safetensors` (2270 MB — the ckpt **bundles** the SAME-S
+    autoencoder: `pretransform*` keys carry the AE tensors; the
+    `diffusion.*` keys carry the sampler) + `model_config.json` (names the
+    `t5gemma` conditioner via `load_from`, so **online mode also needs**
+    the `t5gemma-b-b-ul2/` snapshot files present — they are) + the
+    `t5gemma-b-b-ul2/` subfolder itself. **No separate SAME-S download is
+    needed** (the standalone repo's 433 MB ckpt is redundant; the probe's
+    auto-skip proved it).
+  - **Gating — CLOSED [VERIFIED this run]:** with the fresh token the
+    gated files answer **206** (byte-range fetches all succeeded) and
+    `smoke_engine.py` fetched through `hf_hub_download` online without a
+    401/403. Historical record (why §3 once said "blocked"): the machine
+    first had an **invalid placeholder key** (rejected at whoami = not a
+    low-access key, a dead one) which made *file* requests fail; that key
+    is rotated/deleted. A valid key without access would answer
+    `GatedRepoError`; we now see neither 401 nor 403 anywhere.
+  - ⚠️ **Pinning (bit that bit back):** the lib pip-pins **`omlx` in
+    `[0.10.3, 0.11.0]`** as a hard dependency, but oMLX.app is **0.8.4**
+    and no `omlx` python module exists. Fix applied (do not revert):
+    install order = `torch/torchvision/torchaudio` CPU wheels **before**
+    `pip install git+https://github.com/Stability-AI/stable-audio-3.git`
+    — pip then keeps torch 2.7.1 and `torch.load` (used for
+    `init_audio`/`batch` paths) keeps working. E1 runs pure torch/MPS;
+    oMLX is not in the audio path at all.
+- **E2 — oMLX as SA engine. [VERIFIED] FALSE as written in rev 0.2** —
+  oMLX 0.8.4 `/v1/models` lists exactly `whisper-large-v3-turbo` (ASR) +
+  `kitten-tts-mini` (TTS) audio — **zero Stable-Audio-class text-to-SFX
+  engines**, local or otherwise. `mlx_audio` covers ASR/TTS/codecs only.
+  → **cut from V1** (E1 running confirmed makes the fallback dead anyway).
+- **E3 — Hosted `stable-audio-3.0-large` (API, §12 test A).** Needs
+  `platform.stability.ai` key + credits. §1/§13 "local-only" is **false**
+  if used; it re-adds exactly the rate limits/latency the app kills.
+- **Verified timing record:** see §12.0 — the old "batch1 ≈14–25 s /
+  batch4 ≈25.7 s / A4 silent" numbers were **hosted-API** data, not
+  engine data. The API incident (batch4 = 4× silent copy ≈0 dBFS, seed
+  ignored) is **not** an engine bug: batch mode itself is healthy —
+  `smoke_engine.py` batch-4 produced 4 **distinct** outputs (dup-rms 0/4)
+  on this machine.
+
+## 4. Architecture
+
+- **Form factor:** **Flet** (Flutter) — V1 choice. Pure-Flutter widgets,
+  dark + mono via `color_schemes`/`TextStyle(font_family="JetBrains
+  Mono"...)` (the cyan `#16bcba` + `#0f1116` theme shape our own Flet
+  examples ship). A WebView-embedded HTML page is possible (`ft.WebView`
+  + localhost) but **rejected for V1 too** — same multi-GB-reload class
+  of bug as Streamlit if a model load ever lands in the render path.
+- **Rejected (keep rejected):** Streamlit — full-script rerun per
+  interaction fights the generator loop (any model load in the re-run
+  path re-loads a multi-GB ckpt per click; hotkey auditioning impossible).
+  NiceGUI/dearpygui — candidates, but Flet gets V1.
+- **Process shape:** one resident model-host process (FastAPI *localhost*
+  endpoint or Python worker thread); engine loads **once**; workers
+  single-flight; lock-guarded state; **no model call ever blocks a UI
+  event loop** — VQA's proven incident class (provider-threads freezing
+  the game clock; 49621 ms hang froze the clock) maps one-to-one onto
+  this app: generation lives off the UI/tick threads, always.
+- **Storage:** SQLite `history.db` — one row per generation (id, prompt,
+  engine_id, params JSON, seed, duration, file path, category, tags,
+  created_at). Long-lived DB + engine handles live in one app-level
+  singleton, config-key-guarded, never re-acquired per action.
+
+## 5. Generation controls (per-engine, honest)
+
+Common: prompt, negative prompt, duration, seed, variations (1–4), categories.
+
+- **E1 (SA3):** steps (default 8; ~50 for `*-base` checkpoints),
+  cfg_scale (default 1.0; ~7 = stricter prompt adherence), batch_size,
+  LoRA dropdown (default **Empty** — `load_lora` exists but no curated
+  SFX LoRAs are shipped), device `mps → cpu`, `seed=-1` sentinel —
+  **clamp per backend, never ship -1 into an API expecting uint32**
+  (Krita-seed crash precedent).
+- **Variations 1–4 — TWO modes, both measured [VERIFIED]:**
+  (a) *batch mode* — one `generate(batch_size=N)`, one seed (distinct
+  outputs, dup-rms 0/4); (b) *per-prompt mode* — N× `generate(batch_size=1)`
+  with per-item seed = `hash(seed_str + engine + mode) % 99999`, stride
+  **+1000** in the 1e6 space so two prompts with the same seed_str can't
+  collide (chad-news-dashboard precedent: same bug shape, stride 1e9, now
+  +1e6; VQA lore keeps 'DM rolls the dice' flavour, the roll itself stays
+  engine-computed). **Default = (b) with a per-mode seed** — chosen on the
+  per-prompt mode's own cost/benefit (≈3–4.3 s/clip vs 2.2–5.3 s per batch
+  of 4, run-dependent; batch speed here is NOT ≈4× per the old §12 note —
+  re-time on this machine), NOT on any cross-project rule.
+  showed batch-4 ≈ 2–5 s < 2×batch-1 ≈ 5–9 s (run-dependent); if
+  per-iteration speed ever rules, switch default to (a) per engine.
+  **History gate:** on replay-by-params, run both modes once → `diff` →
+  compare `max|a−b|` per item + mean-RMS per variant; duplicate RMS =
+  the copy-bug signature (≈0 dBFS in the API incident).
+- **If E2/API ever lands:** document *its* ranges separately instead of
+  copying E1's.
+- **Removed (kept deleted):** temperature (invented — neither engine
+  exposes it); old "CFG (1–10), lower=loose, higher=faithful" label
+  (wrong intuition — correct semantics above).
+
+## 6. Export & post-processing
+
+- Formats: WAV/MP3/FLAC/OGG conversion. **Engine emits f32 @44.1 kHz
+  stereo**; export converts bit depth (16/24), mono downmix (Unity default),
+  optional 48k resample via **pure-`soxr`/`soxr-python`** (no libsndfile
+  call — its `SOXR_TO/VAPOURSHOP` enums don't exist) or bundled ffmpeg
+  (`/opt/homebrew/bin/ffmpeg` exists [VERIFIED]). `hates-artifacts` A/B
+  gate stays on this path (see §12.1 §3 for its carried-over result —
+  attributed to *trim*, not resampler).
+- `Crossfade loop tail` replaces Loop-friendly (true loop gen unsupported).
+- Trim silence (threshold + min-duration); normalize = cosmetic −1 dBFS
+  peak ceiling only (honest label; not R128).
+- Category presets = **prompt templates** (`Impact - [material] hit on
+  [surface] with [intensity]`, `UI error - [character] feedback`,
+  `Transition - [direction] whoosh/riser`, …); tag rides filename +
+  metadata JSON. Naming: `PREFIX_CATEGORY_YYYYMMDD_HHMMSS_variantid.wav`.
+
+## 7. History & Results panel
+
+Card: waveform (rendered once at generation), prompt + expand, settings
+snapshot, filename, category chip. Actions: play (toggle) / download /
+rename / delete / **re-generate similar** / copy prompt & settings.
+Clear-history with confirm; export JSON/CSV.
+
+## 8. Settings & failure handling
+
+- UI + config.toml: `e1_engine` (default `small-sfx`; alt `medium`,
+  `small-music`), device, optional E2/§0-B1-2 base-URL override (defaults
+  `http://127.0.0.1:8000` / platform.stability.ai), `Developer mode`
+  toggle (raw JSON, logs).
+- Failure UX (replaces missing-API-key): local paths → weights missing /
+  403 GatedRepoError → link to §3's whoami + model-API check and the
+  accept-access URL; hosted API → generic `API:403 = bad key` +
+  credit/latency warning. `MPS unavailable`/hang → CPU with explicit
+  "this will be slow". Memory ceiling/OOM → show ceiling, then fewer
+  variations → small-sfx → quit oMLX server first (§0 B2 / VQA incident).
+  Bad device value → suggest `cpu` (valid; `mps` IS accepted by from_pretrained — §12.0).
+
+## 9. Project layout
+
+```
+app.py                  # UI wiring; thin; no heavy logic
+engine_client.py        # EngineClient protocol + SA3Client (stable_audio_3)
+                        #   + API + one-shot-CLI adapters (§12.1 §4/§5)
+audio_utils.py          # conversion, trim, crossfade, peak-ceiling, metadata
+history_store.py        # SQLite + CSV/JSON export
+config.py               # env + defaults (no API keys; except §0 B1-2 if chosen)
+ui/                     # history_panel.py, controls.py
+scripts/smoke_engine.py # plain script; asserts shape/dtype f32/no-NaN/duration
+generated/  history.db  # gitignored
+```
+
+## 10. Why not Streamlit
+
+- Full-script rerun per interaction; no persistent components — fights the
+  generator *stream*.
+- **No global hotkeys** — kills Cmd+1–4 auditioning.
+- Material-only theme.
+- **Bug class:** every click re-enters the script top-to-bottom; any model
+  load inside that path re-loads a multi-GB checkpoint per click — exactly
+  the class behind the **VQA frozen-clock incident** (oMLX provider
+  instance: 49621 ms; game clock froze while provider hung).
+
+## 11. Definition of Done (V1 gate)
+
+- [x] `scripts/smoke_engine.py` **passes end-to-end (RESULT: PASS, exit
+  0)** — see §12.0. Covered: shape (4,2,220500), dtype f32, finite,
+  non-silent, duration == requested (padding stripped internally),
+  zero-RMS floor, duplicate-RMS (copy-bug guard), cross-prompt same-seed
+  differ, per-prompt wall time, same-seed equality attempt + honest SKIP.
+- [ ] History gate (both variation modes + diff + RMS compare, §5/§11).
+- [ ] 1–4 playable variants per engine; params exposed = engine's REAL knobs.
+- [ ] E1 default **on-Mac** via `StableAudioModel.from_pretrained("small-sfx")`
+      (or §0 B1-2 if B1 resolves to API; E2 fallback only if E1 dead-ends).
+- [ ] Export WAV+MP3 min; native 44.1k + optional 48k resample, passes the
+      **hates-artifacts A/B** (blind vs native 44.1k — re-run; run-1 said
+      resample transparent, silent A4 was probably *trim*: `TRIM=False`
+      was unset in run 1; `trim_silence` default in the SA3 CLI is
+      `True`, which cuts the tail → that, not the resampler, ate A4).
+- [ ] No API key in the local path (§0 B1-2 exception visible in Settings).
+- [ ] README: HF gated setup (§3), oMLX memory_guard co-existence (§0 B2),
+      per-engine seed rule (§5).
+
+## 12. Experiment record (honestly tagged)
+
+### 12.0 Engine on this machine — [VERIFIED, executed today ×2]
+
+`scripts/smoke_engine.py`, fresh process each run, steps=8, f16, MPS,
+`model_half=True`, batch-4 + batch-1×2 + cross-prompt checks:
+
+- **Pre-probe, API-era script (superseded, not the probe):** its docstring
+  still expected 'padded duration ~11 s (5 s + 6 s padding)' — never
+  measured, and WRONG. Outputs are exactly the requested length (padding
+  stripped internally); §11/§12.0 now say so and the script asserts it.
+- **Probe run 1 ≈ 12:24 (fresh process, fixed assertions):** cold4 **5.3 s**
+  (1.84→6.31 it/s = one-time f16 compile front-loads call 1), warm4 **2.3 s**,
+  cross-prompt4 **3.0 s**, per-prompt 2×1 **6.0 s** (**3.0 s/clip**); exit
+  RSS **4940 MB**; RESULT: PASS, exit 0.
+- **Probe runs 2–3 (after doc-script edits, to prove the script itself):**
+  cold4 **1.6 s**, warm4 **1.4 s**, cross-prompt **1.6 s**, per-prompt 2×1
+  **2.8 s**; exit RSS 5107 MB; PASS, exit 0. Same-seed `identical=True`
+  again (RNG luck, not proof — see flag below).
+- **Timing honesty:** cold time is run-dependent (5.3 vs 1.6 s) because the
+  one-time f16 compile sits in the first call; never quote these cold —
+  re-time on this machine before any design decision.
+
+- **Verified conclusions:** batch4 vs batch1×2 (total clocks) — R1:
+  5.3/2.3 vs 6.0 s; R2–R3: 1.6/1.4 vs 2.8 s → a batch of 4 is never ~4×
+  a single; the old §12 "batch4 ≈ batch1×4, ~20× unit cost" claim was
+  **hosted-API folklore**, removed here for this engine; exact
+  request-length outputs
+  (no +6 s padding in the result); seed honoured (`identical=True` on all
+  three probe runs — luck per the flag below); batch items DISTINCT
+  (dup-rms 0/4 — the API's copy-bug signature is ABSENT).
+- **RNG honesty flag:** on MPS, `torch.rand` after `manual_seed` is NOT
+  bitwise-deterministic — the pre-probe API-era script observed `False`
+  and probe runs 1–3 each observed `True` (same input, different outcome
+  = the nondeterminism is proven either way). `torch.equal` is therefore
+  **luck on MPS, real on CPU**. V1 options if
+  bit-exact replay ever matters: `CPU+NO_F16` run, or
+  `torch.use_deterministic_algorithms(True)` + CPU (expect "slow"), or a
+  numpy-CPU pre-seeded latent.
+- **Setup landmines found (fixed this session, keep fixed):** import
+  order torch→…→stable_audio_3; NO `HF_HUB_OFFLINE=1` (a legit
+  `added_tokens.json` fetch + the conditioner's online `load_from` need
+  network; offline mode also 404s); stale `transformers 4.56` breaks the
+  `T5GemmaTokenizerModel` import.
+
+### 12.1 Carried-over pre-audit numbers (do NOT trust; re-verify)
+
+1. The original "first-call 14–25 s / repeat 1.5–2.3 s / batch4 25.7 s ≈
+   batch1×4" numbers came from the **hosted API**, not this engine (see 4;
+   their 1.5–2.3 s "repeat" line also belongs to the API run, NOT to this
+   engine — engine numbers live in §12.0 and vary ~3× between runs).
+2. **Seed reproducibility:** `seed=-1` resolves to
+   `np.random.randint(0,99999)` → `torch.manual_seed`. Engine honours the
+   seed (§12.0: `identical=True` twice); on MPS that equality is luck
+   (RNG nondeterminism), on CPU it's real — see §12.0 flag.
+3. **44.1k→48k resample** — [LIKELY transparent; re-verify]: one
+   pre-audit experiment produced a −57.5 dB silent A4 (4.531 s vs 5.001 s
+   for its sibling A4-48k, `TRIM=False` set); run 2's clean files peaked
+   −15.79/−10.21 dBFS. Reproduce before trusting either the resampler or
+   any attribution.
+4. **Hosted `stable-audio-3.0-large` (key + 8 credits):** batch1 14.1 s /
+   repeat 24.6 s / batch4 **226 s**; **seed NOT honoured** (4/4 files
+   differ; 4294967294 → modulo → 0); its batch-4 incidentally returned
+   **4× copy at ≈0 dBFS (silent)** — engine batch mode itself later
+   proved healthy (distinct, §12.0); the copy incident belongs to the
+   API/server side. → §0 B1: API adds latency variance without quality
+   gain; re-test only if its seed handling is fixed.
+5. **SFX-class ceiling:** batch4 identical files = engine returned the same
+   audio N times = prompt too specific (seeded, per run 1/2 §1). Fix
+   prompts first (drop "single", one source per shot) before blaming
+   model/seed.
+
+## 13. Parking lot (unchanged: batch CSV; browser; micro-edit; per-game
+export — still depends on §6's UNVERIFIED Unity/FMOD assumptions; template
+library; accounts/cloud stay OUT — "local" = no persistent cloud
+dependency; caveat: §0 B1-2 or §12.1 §4/§5's API would reintroduce one.)

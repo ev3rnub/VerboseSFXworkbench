@@ -1,0 +1,28 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+
+# --- Flet build artifacts ---
+.flet/
+build/
+dist/
+
+# --- Runtime state / working data (never commit) ---
+# .cache = scratch wavs + engine.log + headless dbs
+.cache/
+# .data = history.db (+ wal/shm sidecars)
+.data/
+# .projects = library + export output
+.projects/
+scripts/probe_out/
+
+# --- Stale backups ---
+*.bad
+
+# --- macOS ---
+.DS_Store
+
+# --- Secrets (never commit) ---
+.env
+*.token
