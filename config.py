@@ -105,3 +105,14 @@ def seed_for(key_seed: str, engine: str, mode: str, n_items: int) -> list:
     if mode == "mode-a":
         return [start] * n_items
     return [(start + i * 1000) % SEED_SPACE for i in range(n_items)]
+
+
+# --- Kokoro TTS (voice synthesis): separate process, not part of SFX pipeline ---
+KOKORO_BASE_URL = os.environ.get("VRSFX_KOKORO_URL", "http://127.0.0.1:8770")
+KOKORO_DEFAULT_VOICE = "af_heart"
+KOKORO_SAMPLE_RATE = 24000
+SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5]  # UI slider/speed dropdown
+VOICE_LANG = {
+    "a": "en-us", "b": "en-gb", "e": "es", "f": "fr",
+    "h": "hi", "i": "it", "j": "ja", "p": "pt-br", "z": "zh"
+}
