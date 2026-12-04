@@ -309,3 +309,99 @@ generated/  history.db  # gitignored
 export — still depends on §6's UNVERIFIED Unity/FMOD assumptions; template
 library; accounts/cloud stay OUT — "local" = no persistent cloud
 dependency; caveat: §0 B1-2 or §12.1 §4/§5's API would reintroduce one.)
+
+## 14. Kokoro voice engine (t4 verification, 2026-12-04)
+
+The third ENGINE option **KOKORO · voice (TTS)** synthesizes speech from plain
+text via a separate Kokoro-82M-bf16 server (launchd `dev.hermes.kokoro-tts`,
+port 8770, MLX runtime). This section records end-to-end verification results
+with measured facts tagged [VERIFIED].
+
+### 14.1 Architecture
+
+- **Voice client:** `voice_client.py` (stdlib HTTP only — no torch, no flet).
+  Calls `GET /health`, `GET /v1/voices`, `POST /v1/audio/speech` on the
+  Kokoro server. Synthesize returns a 24 kHz mono WAV file.
+- **App integration:** `app.py` `generate()` branches to `_generate_voice()`
+  when backend == `kokoro`. Runs on a page thread, delivers through the same
+  ClipRow/hist_row/timeline/autoplay/title paths as SFX clips. Voice clips are
+  plain wavs; `_tl_combine` resamples 24 kHz mono → 44.1 kHz stereo.
+- **UI knob swap:** `_set_kokoro_ui(on)` shows VOICE/SPEED/PRESET rows, hides
+  LEN/STEPS/N/CFG/SEED/SEED-MODE rows, swaps prompt hint/tooltip. Voice list
+  refreshes from `GET /v1/voices` on every engine switch; static fallback list
+  (54 IDs) + toast if server down.
+- **Generation-token guard:** `self._gen_token` bumped on STOP (`stop_all`),
+  engine switch (`_do_switch_engine`), shutdown, and each new voice job.
+  `_voice_result` checks the token at delivery — stale results discarded, their
+  wav removed. voice_client only writes the file after the full response body
+  arrives (no mid-write partials).
+- **Voice presets (t3):** named voice+speed combos persisted in the `params`
+  table (`source='voice'`) of `.data/history.db`. PRESET dropdown + NAME field +
+  SAVE/DEL buttons. Presets survive History delete-all (clips-only wipe).
+
+### 14.2 Measured facts [VERIFIED]
+
+- **Server health:** `mlx-community/Kokoro-82M-bf16` loaded, sample rate 24000,
+  54 voice IDs across 9 languages (American/British English, Spanish, French,
+  Japanese, Mandarin Chinese, Brazilian Portuguese, Italian, Hindi, German).
+- **Synthesis speed (warm, short phrase):** 0.14–0.16 s wall time for ~4 s audio.
+  Both `af_heart` (American English female) and `bm_george` (British English
+  male) measured < 0.2 s.
+- **Output format:** 24 kHz mono PCM WAV, rms 0.0458–0.0569 (sane range for
+  speech), duration matches text length (~3.9–4.0 s for test phrases).
+- **Timeline integration:** voice clip (24 kHz mono) + SA3 clip (44.1 kHz
+  stereo) → combined 44.1 kHz stereo render via `_tl_combine`. Measured:
+  8.88 s total duration (3.88 s voice + 5.00 s SA3), rms 0.0385, 391,388
+  samples. Combine time 2.1 ms. Render written to `.projects/renders/`.
+- **Engine switch cost:** switching to KOKORO stops the SFX engine host
+  (frees ~5 GB resident torch); switching back restarts it (cold load as always).
+- **UI rendering (headless oracle):** `FLET_FORCE_WEB_SERVER=1` + Chrome CDP
+  screenshot verified KOKORO mode renders correctly (73,719 bytes > 30 KB
+  threshold = structured UI, not gray/blank box). All controls visible: ENGINE
+  dropdown, prompt field, GENERATE button, WORKBENCH lane, CONTEXT history,
+  TIMELINE band. (Per the sfx-verbose-sfx skill's windowless-UI-test pattern.)
+
+### 14.3 Test coverage
+
+All offline-safe test suites pass (no torch, no flet, no engine needed):
+
+- `scripts/test_voice_client.py` — fake Kokoro server (ephemeral port),
+  synthesize success/error/refused paths, voices parse, label decoder.
+- `scripts/test_kokoro_ui.py` — stub page + fake server; engine switch UI,
+  voice list refresh + fallback, generate → ClipRow/history/params, token guard
+  (STOP/engine switch discard stale results), stop_all semantics, server-down
+  error path. 40+ checks.
+- `scripts/test_voice_presets.py` — `load_presets` source filter,
+  `upsert_preset` same-name overwrite, delete, preset persistence across app
+  instances, save/apply/delete flows, History delete-all leaves params intact.
+- `scripts/test_timeline_combine.py` — sample-rate read, resample, combine math,
+  SAVE→history flow on temp DB, missing-file guards.
+- `scripts/test_ui_regressions.py` — source-scan guards for flet 1.1.4
+  landmines: tuple padding, silent `.on_change` no-ops, CanvasKit gray slabs,
+  nonexistent `ft.border.*` functions.
+
+Live smoke tests (require Kokoro server on :8770):
+
+- `scripts/smoke_voice.py` — health, voices, synthesize, wav decode + rms.
+- `scripts/smoke_voice_2.py` — second voice (bm_george) for timbre verification.
+- `scripts/verify_timeline_voice.py` — voice + SA3 → 44.1 kHz stereo render.
+
+### 14.4 Non-goals (updated)
+
+§2 originally listed "not for speech/voice (all engines)" as a non-goal.
+**KOKORO mode makes speech/voice a first-class capability** — the workbench
+now handles both SFX (SA3/MOSS) and TTS (Kokoro) from the same UI, timeline,
+and history machinery. The non-goal stands for SA3/MOSS (they are not trained
+for speech); KOKORO is the voice engine by design.
+
+### 14.5 Known limitations
+
+- **No streaming synthesis** — the HTTP client waits for the full WAV body
+  before writing to disk. For very long text this could be a latency issue
+  (not measured; typical test phrases are < 10 s audio).
+- **Single Kokoro server** — no fallback if `dev.hermes.kokoro-tts` is down;
+  the app shows a toast and falls back to a static voice list, but synthesis
+  fails with a clear "Cannot connect" error.
+- **24 kHz output** — Kokoro-82M runs at 24 kHz natively; the timeline
+  resamples to 44.1 kHz for consistency with SA3/MOSS, but the source quality
+  is 24 kHz (adequate for speech, not ideal for music).

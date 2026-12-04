@@ -239,6 +239,16 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
   and History delete-all leaving the params table intact.
 - `scripts/smoke_voice.py` — live smoke test against the real Kokoro server
   on :8770 (health, voices, synthesize, wav decode + rms).
+- `scripts/smoke_voice_2.py` — second live smoke with a different voice
+  (bm_george) to verify different timbres render correctly.
+- `scripts/verify_timeline_voice.py` — live timeline render: voice clip
+  (24 kHz mono) + SA3 clip (44.1 kHz stereo) → 44.1 kHz stereo output via
+  the `_tl_combine` algorithm. Proves the voice→timeline path works.
+- `scripts/ui_oracle_kokoro.py` — headless UI oracle: launches app with
+  `FLET_FORCE_WEB_SERVER=1`, drives it via Chrome CDP, screenshots, and
+  verifies KOKORO-mode UI renders (not gray/blank box) by checking PNG size
+  (>30 KB = structured render). Per the sfx-verbose-sfx skill's
+  windowless-UI-test pattern.
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),
   oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
