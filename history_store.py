@@ -105,8 +105,39 @@ def save_preset(con, name: str, params: dict, source: str = "manual"):
     con.commit()
 
 
-def load_presets(con, limit: int = 10):
-    cur = con.execute(
-        "SELECT name, params, source FROM params"
-        " ORDER BY created_at DESC, id DESC LIMIT ?", (limit,))
+def upsert_preset(con, name: str, params: dict, source: str = "voice"):
+    """Insert-or-replace a preset: same (name, source) is DELETED first so
+    saving over an existing name never stacks duplicates (t3 spec).
+    Returns True when an old row was replaced."""
+    old = con.execute("SELECT id FROM params WHERE name = ? AND source = ?",
+                      (name, source)).fetchall()
+    save_preset(con, name, params, source=source)
+    if old:
+        ids = [r[0] for r in old]
+        con.execute(
+            "DELETE FROM params WHERE id IN (%s)" % ",".join("?" * len(ids)),
+            ids)
+        con.commit()
+    return bool(old)
+
+
+def delete_preset(con, name: str, source: str = "voice"):
+    """Delete one preset by (name, source); returns rows deleted."""
+    cur = con.execute("DELETE FROM params WHERE name = ? AND source = ?",
+                      (name, source))
+    con.commit()
+    return cur.rowcount
+
+
+def load_presets(con, limit: int = 10, source: str | None = None):
+    """Presets newest-first. source=None returns every source; a source
+    string narrows to that origin (e.g. 'voice' for kokoro presets)."""
+    if source is None:
+        cur = con.execute(
+            "SELECT name, params, source FROM params"
+            " ORDER BY created_at DESC, id DESC LIMIT ?", (limit,))
+    else:
+        cur = con.execute(
+            "SELECT name, params, source FROM params WHERE source = ?"
+            " ORDER BY created_at DESC, id DESC LIMIT ?", (source, limit))
     return [(n, json.loads(p), s) for n, p, s in cur.fetchall()]

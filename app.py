@@ -328,9 +328,17 @@ class App:
             on_click=lambda e: self.stop_all())
 
         # ---------- knobs (the engine's REAL params only, §5) ----------
-        def knob(name, value, items):
+        # knob defaults come from config so the constants are the single
+        # source of truth; fall back honestly if a value left LENGTHS
+        len_default = f"{config.DURATION:g}s"
+        if len_default not in LENGTHS:
+            len_default = "5s"
+
+        def knob(name, value, items, label_w=58):
             # dropdowns EXPAND across the card (user request 2026-12-04);
-            # labels get a fixed column so dropdown edges align
+            # labels get a fixed column so dropdown edges align. label_w
+            # is wider for the voice-preset rows (PRESET/NAME share one
+            # column so their controls stay edge-aligned).
             dd = ft.Dropdown(
                 value=value, options=[ft.dropdown.Option(i) for i in items],
                 expand=True, text_size=11,
@@ -338,7 +346,7 @@ class App:
                 border=FIELD_BORDER)
             row = ft.Row([
                 ft.Text(name, size=9, color=MUT, font_family=MONO,
-                        width=58), dd],
+                        width=label_w), dd],
                 spacing=4,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
             return row, dd
@@ -408,9 +416,54 @@ class App:
                                              SPEED_LABELS)
         self.speed_row.visible = False
         self.speed_row.tooltip = "Speech tempo multiplier (0.5–1.5x)."
-        # PRESET rows: quick speech-text presets so a new user can hear a
+        # ---------- named voice presets (t3) ----------
+        # "Define a voice" = a named voice+speed combo persisted in the
+        # params table (source='voice', .data/history.db). PRESET picks one
+        # (applies voice+speed to the knobs); NAME + SAVE stores the
+        # current combo under that name (same name overwrites). Distinct
+        # from the speech-text presets below — that row drives the prompt,
+        # this one drives the VOICE/SPEED knobs.
+        self.vpreset_row, self.vpreset_dd = knob(
+            "PRESET", "— none —", ["— none —"], label_w=70)
+        self.vpreset_row.visible = False
+        self.vpreset_row.tooltip = (
+            "Saved voice presets (name = voice + speed). Picking one "
+            "applies it to the VOICE and SPEED knobs; SAVE stores the "
+            "current combo under the NAME field (same name overwrites).")
+        self.vpreset_map = {}    # preset name -> {"voice":…, "speed":…}
+        self.vpreset_name = ft.TextField(
+            value="", expand=True, text_size=11, height=36,
+            text_style=ft.TextStyle(font_family=MONO, size=11),
+            hint_text="name", border=FIELD_BORDER,
+            on_focus=lambda e: self.release_ring(),
+            on_blur=lambda e: self.reclaim_ring(),
+            tooltip="preset name — SAVE stores the current VOICE + SPEED "
+                    "under it; an existing name overwrites")
+        self.vpreset_save = ft.FilledTonalButton(
+            content=ft.Text("SAVE", size=10, font_family=MONO),
+            width=64, height=36, style=BTN_STYLE,
+            on_click=lambda e: self.save_voice_preset(),
+            tooltip="Save the current voice + speed as a named preset")
+        self.vpreset_delete = ft.FilledTonalButton(
+            content=ft.Text("DEL", size=10, font_family=MONO),
+            width=48, height=36, style=BTN_STYLE,
+            on_click=lambda e: self.delete_voice_preset(),
+            tooltip="Delete the selected preset from the database")
+        self.vpreset_name_row = ft.Row(
+            [ft.Text("NAME", size=9, color=MUT, font_family=MONO,
+                     width=70), self.vpreset_name, self.vpreset_save,
+             self.vpreset_delete],
+            spacing=4, wrap=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        self.vpreset_name_row.visible = False
+        self.vpreset_dd.on_select = lambda e: self._apply_voice_preset()
+        # NOTE: _load_voice_presets() must run AFTER page.add (below) —
+        # it calls .update() on the preset dropdown, which raises
+        # RuntimeError on a detached control (same trap as reload_history).
+        # The TTS-text defaults below never need a DB read.
+        # speech-text presets: quick prompts so a new user can hear a
         # voice without typing (the rows swap hidden SFX knobs out).
-        self.preset_row, self.preset_dd = knob("PRESET", "greeting", ["greeting"])
+        self.preset_row, self.preset_dd = knob("TEXT", "greeting", ["greeting"])
         self.preset_row.visible = False
         self.preset_row.tooltip = (
             "Quick speech-text presets — pick one to fill the prompt, then "
@@ -447,7 +500,8 @@ class App:
             controls=[self.eng_row, self.len_row, self.steps_row,
                       self.var_row, self.cfg_row, self.seed_row,
                       self.mode_row,
-                      self.voice_row, self.speed_row, self.preset_row],
+                      self.voice_row, self.speed_row, self.vpreset_row,
+                      self.vpreset_name_row, self.preset_row],
             spacing=6)
 
         self.status = ft.Text("engine: warming up…", size=10, color=MUT,
@@ -582,6 +636,7 @@ class App:
                                 spacing=0, expand=True))
         self.band = band
         self.reload_history()
+        self._load_voice_presets()   # after page.add: dropdown now attached
         self._render_timeline()
         self.page.on_resize = self.apply_scale
         self.page.on_keyboard_event = self.on_key
@@ -638,9 +693,20 @@ class App:
                     btn.content.size = 10 * s
             for dd in (self.eng_dd, self.len_dd, self.steps_dd,
                        self.var_dd, self.cfg_dd, self.mode_dd,
-                       self.voice_dd, self.speed_dd, self.preset_dd):
+                       self.voice_dd, self.speed_dd, self.preset_dd,
+                       self.vpreset_dd):
                 dd.text_size = 11 * s
                 dd.text_style = ft.TextStyle(font_family=MONO, size=11 * s)
+            # t3: preset NAME field + SAVE/DEL buttons join the scale loop
+            # (fixed-size controls stay fixed while everything else scales)
+            self.vpreset_name.text_size = 11 * s
+            self.vpreset_name.text_style = ft.TextStyle(
+                font_family=MONO, size=11 * s)
+            for btn, bw in ((self.vpreset_save, 64), (self.vpreset_delete, 48)):
+                btn.height = 36 * s
+                btn.width = bw * s
+                if isinstance(btn.content, ft.Text):
+                    btn.content.size = 10 * s
             if self.rows:
                 self.refresh()
             else:
@@ -744,7 +810,12 @@ class App:
         """Two-click confirm: first click arms the trash icon (red, 4 s
         fuse), second click wipes every row + its durable library wav.
         .cache scratch wavs are left alone — workbench cards reference
-        them, and that dir is wipe-anytime by design."""
+        them, and that dir is wipe-anytime by design.
+
+        Scope (t3): CLIPS ONLY. The params table — which holds the named
+        voice presets (source='voice') and any parameter presets — is
+        deliberately untouched, so History delete-all never destroys a
+        voice the user defined."""
         if not self._del_all_armed:
             self._del_all_armed = True
             try:
@@ -1020,7 +1091,8 @@ class App:
     def _set_kokoro_ui(self, on):
         """Show/hide kokoro-only knob rows and swap prompt hint/tooltip."""
         try:
-            for row in (self.voice_row, self.speed_row, self.preset_row):
+            for row in (self.voice_row, self.speed_row, self.vpreset_row,
+                        self.vpreset_name_row, self.preset_row):
                 row.visible = on
             for row in (self.len_row, self.steps_row, self.var_row,
                         self.cfg_row, self.seed_row, self.mode_row):
@@ -1033,7 +1105,8 @@ class App:
                 self.prompt.hint_text = SFX_HINT
                 self.prompt.tooltip = SFX_TOOLTIP
             # update controls that exist on the page
-            for ctrl in (self.voice_row, self.speed_row, self.preset_row,
+            for ctrl in (self.voice_row, self.speed_row, self.vpreset_row,
+                         self.vpreset_name_row, self.preset_row,
                          self.len_row, self.steps_row, self.var_row,
                          self.cfg_row, self.seed_row, self.mode_row,
                          self.prompt):
@@ -1054,6 +1127,128 @@ class App:
                 self.prompt.update()
             except Exception:
                 pass
+
+    # ---------- named voice presets (t3) ----------
+    _VPRESET_NONE = "— none —"
+
+    def _load_voice_presets(self):
+        """Read source='voice' presets from the params table into the
+        PRESET dropdown + vpreset_map. Runs after page.add (the dropdown
+        must be attached for .update()). DB read is lock-guarded; any
+        failure degrades to an empty dropdown (kokoro knobs stay usable).
+        """
+        try:
+            with self._db_lock:
+                rows = history_store.load_presets(self.hist, limit=100,
+                                                  source="voice")
+        except Exception:
+            rows = []
+        m = {}
+        names = [self._VPRESET_NONE]
+        for name, p, _src in rows:
+            voice = p.get("voice") if isinstance(p, dict) else None
+            speed = p.get("speed") if isinstance(p, dict) else None
+            if not isinstance(voice, str) or not voice:
+                continue          # skip malformed rows honestly
+            if name in m:
+                continue          # legacy dup rows: newest wins (rows are
+                                  # created_at DESC, so m already holds it)
+            m[name] = {"voice": voice, "speed": speed}
+            names.append(name)
+        self.vpreset_map = m
+        cur = self.vpreset_dd.value or self._VPRESET_NONE
+        if cur not in m:
+            cur = self._VPRESET_NONE
+        try:
+            self.vpreset_dd.options = [ft.dropdown.Option(n)
+                                       for n in names]
+            self.vpreset_dd.value = cur
+            self.vpreset_dd.update()
+        except Exception:
+            pass
+
+    def _apply_voice_preset(self, event=None):
+        """PRESET selection: apply the stored voice + speed to the knobs."""
+        name = self.vpreset_dd.value or self._VPRESET_NONE
+        p = self.vpreset_map.get(name)
+        if not p:
+            return                # "— none —" (or vanished row): keep knobs
+        voice = p.get("voice")
+        speed = p.get("speed")
+        vids = list(self._voice_list or [])
+        if vids and voice in vids:
+            self.voice_dd.value = voice
+        elif voice and voice not in vids and not vids:
+            self.voice_dd.value = voice
+        if isinstance(speed, (int, float)):
+            label = f"{speed:g}x"
+            if label in SPEED_LABELS:
+                self.speed_dd.value = label
+        try:
+            self.voice_dd.update()
+            self.speed_dd.update()
+        except Exception:
+            pass
+        self.toast(f"voice preset: {name} · {voice} · {speed}x")
+
+    def _speed_label(self):
+        """Current SPEED knob as a float (label like '1.25x' -> 1.25)."""
+        label = self.speed_dd.value or "1x"
+        try:
+            return float(str(label).rstrip("x"))
+        except (ValueError, AttributeError):
+            return 1.0
+
+    def save_voice_preset(self, event=None):
+        """NAME + SAVE: persist the current VOICE + SPEED as a named
+        preset (params table, source='voice'). Same name overwrites —
+        delete-then-insert, never a stacked duplicate."""
+        name = ""
+        try:
+            name = (self.vpreset_name.value or "").strip()
+        except Exception:
+            pass
+        if not name:
+            self.toast("preset: type a name first")
+            return
+        try:
+            voice = self.voice_dd.value or config.KOKORO_DEFAULT_VOICE
+        except Exception:
+            voice = config.KOKORO_DEFAULT_VOICE
+        speed = self._speed_label()
+        try:
+            with self._db_lock:
+                replaced = history_store.upsert_preset(
+                    self.hist, name, {"voice": voice, "speed": speed},
+                    source="voice")
+        except Exception as e:
+            self.toast(f"preset save failed: {type(e).__name__}")
+            return
+        self._load_voice_presets()
+        try:
+            self.vpreset_dd.value = name
+            self.vpreset_dd.update()
+        except Exception:
+            pass
+        self.toast(("preset overwritten: " if replaced
+                    else "preset saved: ") + f"{name} · {voice} · {speed}x")
+
+    def delete_voice_preset(self, event=None):
+        """DEL: remove the SELECTED preset from the params table. The
+        '— none —' entry is not deletable."""
+        name = self.vpreset_dd.value or self._VPRESET_NONE
+        if name == self._VPRESET_NONE or name not in self.vpreset_map:
+            self.toast("preset: select one to delete")
+            return
+        try:
+            with self._db_lock:
+                history_store.delete_preset(self.hist, name, source="voice")
+        except Exception:
+            self.toast("preset delete failed")
+            return
+        self.vpreset_dd.value = self._VPRESET_NONE
+        self._load_voice_presets()
+        self.toast(f"preset deleted: {name}")
 
     def _refresh_voice_list(self):
         """Fetch live voice list from GET /v1/voices; fall back to static."""

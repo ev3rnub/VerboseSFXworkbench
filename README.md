@@ -52,7 +52,7 @@ Three interchangeable backends, selected with the **ENGINE** knob:
 | Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) | HTTP → `dev.hermes.kokoro-tts` (:8770) |
 | Input | SFX prompt (Freesound-caption recipe) | SFX prompt | plain speech text |
 | Output | 44.1 kHz stereo | 48 kHz mono | 24 kHz mono wav |
-| Knobs | LEN · STEPS · N · CFG · SEED-MODE · seed | same (real CFG/steps) | VOICE · SPEED · PRESET |
+| Knobs | LEN · STEPS · N · CFG · SEED-MODE · seed | same (real CFG/steps) | VOICE · SPEED · PRESET · TEXT |
 | CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 | n/a |
 | Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob | n/a |
 | Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A | none (TTS is deterministic per text+voice) |
@@ -60,14 +60,23 @@ Three interchangeable backends, selected with the **ENGINE** knob:
 
 **KOKORO mode** swaps the knob stack: LEN/STEPS/N/CFG/SEED rows hide, and
 **VOICE** (54 language/gender IDs, refreshed live from `GET /v1/voices`;
-static fallback list if the server is down), **SPEED** (0.5–1.5×) and
-**PRESET** (quick speech-text fillers) appear. The prompt hint/tooltip swap
-to speech-text wording. Clips land in the same workbench/history/timeline
-machinery as SFX clips (a voice clip is a plain wav); history params record
+static fallback list if the server is down), **SPEED** (0.5–1.5×),
+**PRESET** (named voice presets — see below) and **TEXT** (quick
+speech-text fillers) appear. The prompt hint/tooltip swap to speech-text
+wording. Clips land in the same workbench/history/timeline machinery as
+SFX clips (a voice clip is a plain wav); history params record
 `{"engine": "kokoro-82m", "voice": …, "speed": …}` with no seed. STOP or an
 engine switch mid-synthesis discards the stale result via a generation-token
 guard. In KOKORO mode STOP only stops playback — there is no local engine
 host to kill.
+
+**Voice presets** = named voice+speed combos ("define a voice"). Pick one
+from the **PRESET** dropdown to apply its voice + speed to the knobs; type
+a name and hit **SAVE** to store the current combo (same name overwrites);
+**DEL** removes the selected preset. Presets persist in the `params` table
+(`source='voice'`) of `.data/history.db` and survive across sessions.
+History delete-all wipes **clips only** — the params table (and your
+presets) is deliberately untouched.
 
 **MOSS weights & the oMLX relationship:** oMLX 0.8.5 cannot *serve* this
 model (its runtimes are LLM/VLM/TTS/STT — no text-to-audio), but its HF
@@ -114,7 +123,9 @@ GENERATE reloads it cleanly.
    **STEPS**, **N** (variants), **CFG**, **SEED-MODE**, and a **seed key**.
    STEPS/CFG options change meaning per engine — hover for the measured
    semantics. In KOKORO mode the knob stack swaps to **VOICE / SPEED /
-   PRESET** and the prompt field asks for speech text.
+   PRESET / TEXT** and the prompt field asks for speech text. PRESET holds
+   your named voice combos (SAVE stores the current voice+speed, DEL
+   removes one); TEXT fills quick speech samples.
 3. Clips appear as playable cards — **PLAY** each through the speakers
    (`afplay`). The first non-guarded clip autoplays when a batch finishes.
 4. **EXPORT** writes 44.1 kHz WAV + 48 kHz WAV + m4a/mp3 into
@@ -222,6 +233,10 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
   voice list refresh + fallback, generate → ClipRow/history/params, token
   guard (STOP / engine switch discard stale results), stop_all semantics,
   and the server-down error path. No torch/Flet needed.
+- `scripts/test_voice_presets.py` — headless test for named voice presets
+  (t3): `load_presets` source filter, `upsert_preset` same-name overwrite,
+  delete, preset persistence across app instances, save/apply/delete flows,
+  and History delete-all leaving the params table intact.
 - `scripts/smoke_voice.py` — live smoke test against the real Kokoro server
   on :8770 (health, voices, synthesize, wav decode + rms).
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
