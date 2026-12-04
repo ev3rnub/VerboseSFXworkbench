@@ -57,6 +57,11 @@ FIELD_BORDER = {
         side=ft.BorderSide(1, ACCENT), border_radius=8),
 }
 
+# flet 1.1.4 material buttons default to ~24px side padding, which wraps
+# labels inside these fixed-width pills — compact shared style instead.
+BTN_STYLE = ft.ButtonStyle(
+    padding=ft.Padding.symmetric(horizontal=8, vertical=2))
+
 def envelope_bars(envelope, n=72, height=40):
     """Meter as a Row of Containers — Canvas greys out FLET_APP_WEB."""
     ch = []
@@ -275,11 +280,14 @@ class App:
             on_blur=lambda e: self.reclaim_ring(),
             on_submit=lambda e: self.generate())
         self.gen_btn = ft.FilledButton(
-            content="GENERATE", width=120, height=44,
-            bgcolor=ACCENT, color="#0E0E10",
+            content=ft.Text("GENERATE", size=11, font_family=MONO,
+                            weight=ft.FontWeight.BOLD, color="#0E0E10"),
+            width=90, height=44,
+            bgcolor=ACCENT, style=BTN_STYLE,
             on_click=lambda e: self.generate())
         self.stop_btn = ft.FilledTonalButton(
-            content="STOP", width=90, height=44,
+            content=ft.Text("STOP", size=11, font_family=MONO),
+            width=64, height=44, style=BTN_STYLE,
             on_click=lambda e: self.stop_all())
 
         # ---------- knobs (the engine's REAL params only, §5) ----------
@@ -342,11 +350,13 @@ class App:
                     "engine-computed but not bitwise-guaranteed)")
 
         self.export_btn = ft.FilledTonalButton(
-            content="EXPORT", width=90, height=44,
+            content=ft.Text("EXPORT", size=11, font_family=MONO),
+            width=76, height=44, style=BTN_STYLE,
             on_click=lambda e: self.export_clips(),
             tooltip="WAV 44.1 + 48k + mp3/m4a into .projects/export, then Finder")
         self.reveal_btn = ft.FilledTonalButton(
-            content="FINDER", width=90, height=44,
+            content=ft.Text("FINDER", size=11, font_family=MONO),
+            width=76, height=44, style=BTN_STYLE,
             on_click=lambda e: self.reveal_export(),
             tooltip="Reveal last export folder in Finder")
         self.seed_row = ft.Row(
@@ -372,7 +382,9 @@ class App:
         # ---------- history (right dock, §7.3) ----------
         self.hist_list = ft.Column(spacing=3, expand=True,
                                    scroll=ft.ScrollMode.AUTO)
-        self.reload_history()
+        # NOTE: reload_history() must run AFTER page.add (below) — calling
+        # it here hit render_history -> hist_list.update() on a detached
+        # control (RuntimeError, swallowed silently).
 
         # expand=True columns — a 1484px fixed band overflows a default
         # macOS window and Flet 1.1.4 paints a blank grey surface.
@@ -386,7 +398,7 @@ class App:
                                 font_family=MONO)], spacing=8),
                     self.prompt,
                     ft.Row([self.gen_btn, self.stop_btn, self.export_btn,
-                            self.reveal_btn], spacing=8),
+                            self.reveal_btn], spacing=8, wrap=True),
                     ft.Divider(color=BORDER, height=1),
                     ft.Text("KNOBS", size=10, weight=ft.FontWeight.BOLD,
                             color=TXT, font_family=MONO),
@@ -453,21 +465,26 @@ class App:
             group="sfx-clip",
             on_accept=lambda e: self._tl_on_drop(e))
         self.tl_preview_btn = ft.FilledTonalButton(
-            content="PREVIEW", width=84, height=30,
+            content=ft.Text("PREVIEW", size=10, font_family=MONO),
+            width=84, height=30, style=BTN_STYLE,
             on_click=lambda e: self._tl_preview(),
             tooltip="Play the combined result (afplay, not saved to history)")
         self.tl_save_btn = ft.FilledButton(
-            content="SAVE", width=70, height=30,
-            bgcolor=ACCENT, color="#0E0E10",
+            content=ft.Text("SAVE", size=10, font_family=MONO,
+                            color="#0E0E10"),
+            width=70, height=30, style=BTN_STYLE,
+            bgcolor=ACCENT,
             on_click=lambda e: self._tl_save(),
             tooltip="Combine timeline clips into one 44.1 kHz stereo wav "
                     "(.projects/renders) + history entry")
         self.tl_clear_btn = ft.FilledTonalButton(
-            content="CLEAR", width=70, height=30,
+            content=ft.Text("CLEAR", size=10, font_family=MONO),
+            width=70, height=30, style=BTN_STYLE,
             on_click=lambda e: self._tl_clear(),
             tooltip="Remove every clip from the timeline")
         self.timeline_card = ft.Container(
-            height=150, bgcolor=PANEL, padding=(10, 12),
+            height=150, bgcolor=PANEL,
+            padding=ft.Padding.symmetric(vertical=10, horizontal=12),
             border=ft.Border(top=ft.BorderSide(1, BORDER)),
             content=ft.Column(spacing=6, controls=[
                 ft.Row([
@@ -485,6 +502,7 @@ class App:
         self.page.add(ft.Column(controls=[band, self.timeline_card],
                                 spacing=0, expand=True))
         self.band = band
+        self.reload_history()
         self._render_timeline()
         self.page.on_resize = self.apply_scale
         self.page.on_keyboard_event = self.on_key
@@ -525,10 +543,20 @@ class App:
             self.seed_str.text_size = 11 * s
             self.seed_str.text_style = ft.TextStyle(font_family=MONO, size=11 * s)
             self.status.size = 10 * s
-            for btn, bw in ((self.gen_btn, 120), (self.stop_btn, 90),
-                            (self.export_btn, 90), (self.reveal_btn, 90)):
+            for btn, bw in ((self.gen_btn, 90), (self.stop_btn, 64),
+                            (self.export_btn, 76), (self.reveal_btn, 76)):
                 btn.height = 44 * s
                 btn.width = bw * s
+                if isinstance(btn.content, ft.Text):
+                    btn.content.size = 11 * s
+            # timeline buttons were missing from the scale loop — fixed
+            # widths at any window size made their labels wrap/clip
+            for btn, bw in ((self.tl_preview_btn, 84), (self.tl_save_btn, 70),
+                            (self.tl_clear_btn, 70)):
+                btn.height = 30 * s
+                btn.width = bw * s
+                if isinstance(btn.content, ft.Text):
+                    btn.content.size = 10 * s
             for dd in (self.eng_dd, self.len_dd, self.steps_dd,
                        self.var_dd, self.cfg_dd, self.mode_dd):
                 dd.text_size = 11 * s
@@ -576,17 +604,20 @@ class App:
             s = self._scale
             has_file = bool(path and os.path.isfile(path))
             play = ft.FilledTonalButton(
-                content="PLAY", width=58 * s, height=28 * s,
+                content=ft.Text("PLAY", size=10 * s, font_family=MONO),
+                width=58 * s, height=28 * s, style=BTN_STYLE,
                 disabled=not has_file,
                 on_click=lambda e, p=path, t=prompt, m=rms:
                 self.from_history(t, p, m, play=True))
             find = ft.FilledTonalButton(
-                content="FIND", width=50 * s, height=28 * s,
+                content=ft.Text("FIND", size=10 * s, font_family=MONO),
+                width=50 * s, height=28 * s, style=BTN_STYLE,
                 disabled=not has_file,
                 on_click=lambda e, p=path: self.reveal_history_file(p),
                 tooltip="Reveal this wav in Finder")
             dele = ft.FilledTonalButton(
-                content="✕", width=34 * s, height=28 * s,
+                content=ft.Text("✕", size=10 * s),
+                width=34 * s, height=28 * s, style=BTN_STYLE,
                 on_click=lambda e, i=cid, p=path:
                 self.delete_history_row(i, p),
                 tooltip="Delete this clip from history + its wav file")
@@ -727,11 +758,14 @@ class App:
                                 "prompt to add. SAVE chains them into one "
                                 "wav.",
                                 size=10 * s, color=MUT, font_family=MONO),
-                padding=(10, 8), bgcolor="#1A1814",
+                padding=ft.Padding.symmetric(vertical=10, horizontal=8),
+                bgcolor="#1A1814",
                 border=ft.Border.all(1, BORDER), border_radius=6))
         for i, it in enumerate(self.timeline_items):
             chips.append(ft.Container(
-                width=170 * s, padding=(8, 6), bgcolor=PANEL,
+                width=170 * s,
+                padding=ft.Padding.symmetric(vertical=8, horizontal=6),
+                bgcolor=PANEL,
                 border=ft.Border.all(1, BORDER), border_radius=6,
                 content=ft.Column(spacing=3, controls=[
                     ft.Text(f"{i + 1}. {it['prompt'][:22]}", size=9 * s,
@@ -909,8 +943,17 @@ class App:
             self.steps_dd.value = steps_default
             self.cfg_dd.options = [ft.dropdown.Option(c) for c in cfg_opts]
             self.cfg_dd.value = cfg_default
-            self.steps_dd.update()
-            self.cfg_dd.update()
+            # Only call .update() if controls are attached to a page —
+            # during __init__ (line 331) they're not yet added (line 485).
+            # .update() on a detached control raises RuntimeError.
+            try:
+                _ = self.steps_dd.page
+                self.steps_dd.update()
+                self.cfg_dd.update()
+            except RuntimeError:
+                # Controls not yet attached to page — skip update, they'll
+                # render correctly when page.add() happens at line 485.
+                pass
         except Exception:
             import traceback
             traceback.print_exc()  # knob-refresh failures must not be silent

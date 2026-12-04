@@ -191,6 +191,32 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
 - `scripts/test_timeline_combine.py` — headless timeline test: sample-rate
   read, resample, combine math, SAVE→history flow on a temp DB, missing-file
   guards. No torch/Flet/engine needed.
+- `scripts/test_ui_regressions.py` — headless source-scan guards for proven
+  flet 1.1.4 UI landmines: tuple `padding=(…)` (discards the scene → gray
+  window), silent `.on_change` no-ops, CanvasKit gray slabs, nonexistent
+  `ft.border.*` functions. No torch/Flet needed.
+- `docs/voice-research.md` — local voice-model research (2026-12-04):
+  Kokoro-82M already serving on :8770 (54 voices, measured latencies),
+  oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
+  sketch + open questions.
+
+## AI Assistance
+
+This codebase is developed with AI agents — including the 2026-12-04
+gray-box fix, button-label styling, UI regression guards, and the voice
+research doc:
+
+- **Agent framework:** Hermes Agent (Nous Research) **v0.23.5 (2026.9.24,
+  build a428f5344f77, stable)** — interactive debugging sessions plus a
+  kanban-dispatched multi-agent workflow (dispatcher + worker profiles)
+  for the task board.
+- **Model:** `Qwen4-35B-A3B-8bit`, served locally through oMLX
+  (127.0.0.1:8000) on a MacBook Pro M3 Max / 128 GB — all inference
+  stays on-device.
+- **Method:** windowless repro harness (`FLET_FORCE_WEB_SERVER` + headless
+  Chrome CDP screenshots), commit bisect, and source-scan regression tests
+  (`scripts/test_ui_regressions.py`) — every fix verified by rendered
+  output, not inspection.
 
 ## License
 
