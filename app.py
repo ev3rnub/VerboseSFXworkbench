@@ -43,6 +43,7 @@ import config
 import engine_client
 import history_store
 import titles
+import voice_client
 
 WIDTH, HEIGHT = 1280, 800
 DESIGN_W, DESIGN_H = 1280.0, 800.0
@@ -95,8 +96,38 @@ def envelope_bars(envelope, n=72, height=40):
 LENGTHS = ["0.5s", "1s", "2s", "3s", "5s", "7s", "10s", "15s", "30s"]
 VARIANTS = [str(i) for i in range(1, config.BATCH_CAP + 1)]
 SEED_MODES = ["A · one-seed", "B · per-variant (ladder)"]
-ENGINE_LABELS = ["SA3 · small-sfx (torch)", "MOSS · v2.0 (MLX)"]
-ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss")))
+ENGINE_LABELS = ["SA3 · small-sfx (torch)", "MOSS · v2.0 (MLX)",
+                 "KOKORO · voice (TTS)"]
+ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss", "kokoro")))
+
+# Static fallback voice list (54 IDs, same set as GET /v1/voices on the
+# local Kokoro-82M server). Used when the server is down or slow; the
+# dropdown is refreshed from the live server on every switch to kokoro.
+VOICE_FALLBACK = [
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica",
+    "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+    "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+    "am_onyx", "am_puck", "am_santa",
+    "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
+    "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+    "ef_dora", "em_alex", "em_santa",
+    "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
+    "if_sara", "im_nicola",
+    "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo",
+    "pf_dora", "pm_alex", "pm_santa",
+    "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_yunjian", "zm_yunyang",
+]
+SPEED_LABELS = [f"{s:g}x" for s in config.SPEED_OPTIONS]
+# prompt defaults swap per engine — SFX recipe vs speech text (t2)
+SFX_HINT = "type a prompt · Enter generates · Shift+Enter new line"
+VOICE_HINT = "type speech text · Enter generates · Shift+Enter new line"
+SFX_TOOLTIP = ("SFX recipe (measured): 'TrackType: SFX' + core source + "
+               "action + mic/production detail, Freesound-caption style; "
+               "match duration to the sound — see README")
+VOICE_TOOLTIP = ("Kokoro-82M reads the text as speech — plain sentences "
+                 "work best; punctuation drives pacing (commas pause, "
+                 "periods stop). Voice = language/accent, SPEED = tempo "
+                 "multiplier.")
 
 
 class ClipRow:
@@ -257,6 +288,12 @@ class App:
         self._del_all_armed = False
         self.timeline_items = []   # [{path, prompt, dur}] — bottom chain
         self._scale = 1.0
+        # t2: generation token — bumped on STOP / engine switch / new job.
+        # A stale in-flight generate_voice() result that no longer carries
+        # the token at delivery time is discarded (never hits history).
+        self._gen_token = 0
+        self._voice_list_lock = threading.Lock()  # guards _voice_list
+        self._voice_list = None    # None => not fetched yet (lazy on switch)
 
         self.engine = engine_client.EngineClient(
             device=os.environ.get("VRSFX_DEVICE", "mps"),
@@ -323,7 +360,9 @@ class App:
             "SA3 = stable-audio-3 small-sfx (torch/MPS, 44.1 kHz stereo, "
             "post-trained — CFG locked to 1.0). MOSS = MOSS-SoundEffect "
             "v2.0 (MLX, 48 kHz mono, weights from the oMLX model dir — "
-            "real CFG/steps guidance).")
+            "real CFG/steps guidance). KOKORO = Kokoro-82M voice TTS "
+            "(separate MLX server on :8770 — the SFX engine host is killed "
+            "while it is active; speech text in, spoken wav out).")
         self.len_row, self.len_dd = knob("LEN", len_default, LENGTHS)
         self.steps_row, self.steps_dd = knob("STEPS", "8", ["8"])
         self.var_row, self.var_dd = knob("N", "1", VARIANTS)
@@ -349,6 +388,45 @@ class App:
                     "rolls (bit-exact on cpu; on mps the roll is "
                     "engine-computed but not bitwise-guaranteed)")
 
+        # ---------- kokoro voice knobs (t2) ----------
+        # VOICE options are refilled from GET /v1/voices on every switch
+        # to kokoro; the static list only covers the server-down case.
+        voice_default = config.KOKORO_DEFAULT_VOICE
+        if voice_default not in VOICE_FALLBACK:
+            voice_default = VOICE_FALLBACK[0]
+        self.voice_row, self.voice_dd = knob(
+            "VOICE", voice_default, VOICE_FALLBACK)
+        self.voice_row.visible = False   # kokoro-only rows
+        self.voice_row.tooltip = (
+            "Kokoro voice ID — first letter = language (a en-us, b en-gb, "
+            "e es, f fr, h hi, i it, j ja, p pt-br, z zh), second = gender "
+            "(f/m). Options refresh from the live server on switch.")
+        speed_default = next((l for l, v in zip(SPEED_LABELS,
+                                                config.SPEED_OPTIONS)
+                              if v == 1.0), "1x")
+        self.speed_row, self.speed_dd = knob("SPEED", speed_default,
+                                             SPEED_LABELS)
+        self.speed_row.visible = False
+        self.speed_row.tooltip = "Speech tempo multiplier (0.5–1.5x)."
+        # PRESET rows: quick speech-text presets so a new user can hear a
+        # voice without typing (the rows swap hidden SFX knobs out).
+        self.preset_row, self.preset_dd = knob("PRESET", "greeting", ["greeting"])
+        self.preset_row.visible = False
+        self.preset_row.tooltip = (
+            "Quick speech-text presets — pick one to fill the prompt, then "
+            "GENERATE to hear the voice. Edit the prompt freely afterwards.")
+        self.preset_texts = {
+            "greeting": ("Hello there — this is Kokoro, speaking from a "
+                         "local model on this Mac."),
+            "count": ("One, two, three. Testing one two three."),
+            "long": ("The quick brown fox jumps over the lazy dog. "
+                     "Pack my box with five dozen liquor jugs. "
+                     "Sphinx of black quartz, judge my vow."),
+        }
+        self.preset_dd.options = [
+            ft.dropdown.Option(k) for k in ("greeting", "count", "long")]
+        self.preset_dd.on_select = lambda e: self._apply_preset()
+
         self.export_btn = ft.FilledTonalButton(
             content=ft.Text("EXPORT", size=11, font_family=MONO),
             width=76, height=44, style=BTN_STYLE,
@@ -368,7 +446,8 @@ class App:
         self.knob_row = ft.Column(
             controls=[self.eng_row, self.len_row, self.steps_row,
                       self.var_row, self.cfg_row, self.seed_row,
-                      self.mode_row],
+                      self.mode_row,
+                      self.voice_row, self.speed_row, self.preset_row],
             spacing=6)
 
         self.status = ft.Text("engine: warming up…", size=10, color=MUT,
@@ -558,7 +637,8 @@ class App:
                 if isinstance(btn.content, ft.Text):
                     btn.content.size = 10 * s
             for dd in (self.eng_dd, self.len_dd, self.steps_dd,
-                       self.var_dd, self.cfg_dd, self.mode_dd):
+                       self.var_dd, self.cfg_dd, self.mode_dd,
+                       self.voice_dd, self.speed_dd, self.preset_dd):
                 dd.text_size = 11 * s
                 dd.text_style = ft.TextStyle(font_family=MONO, size=11 * s)
             if self.rows:
@@ -910,14 +990,92 @@ class App:
     def _do_switch_engine(self, backend, label):
         if self._busy:
             self.stop_all()  # abort the in-flight job + clear WAIT…
-        self.engine.stop()
+        self._gen_token += 1          # discard any stale voice result
+        self.engine.stop()            # frees ~5 GB resident torch (sa3);
+                                      # no host exists in kokoro mode
+        was_kokoro = self._backend == "kokoro"
         self._backend = backend
-        self.engine = engine_client.EngineClient(
-            device=os.environ.get("VRSFX_DEVICE", "mps"), backend=backend)
-        self.engine.set_sink(self.on_engine_event)
-        self.engine.start_worker()
+        if backend == "kokoro":
+            # kokoro = separate HTTP server; no local engine host to run.
+            # The sa3/moss client stays alive-but-stopped so switching
+            # back never re-pays the checkpoint load (host respawns on the
+            # next SFX generate via _ensure_host).
+            self._refresh_voice_list()
+        else:
+            if was_kokoro:
+                # back from kokoro: engine client was never replaced —
+                # re-point its sink and let the next generate cold-load
+                self.engine.set_sink(self.on_engine_event)
+                self.engine.start_worker()
+            else:
+                self.engine = engine_client.EngineClient(
+                    device=os.environ.get("VRSFX_DEVICE", "mps"),
+                    backend=backend)
+                self.engine.set_sink(self.on_engine_event)
+                self.engine.start_worker()
+        self._set_kokoro_ui(backend == "kokoro")
         self._apply_backend_knobs()
         self.toast(f"engine: {label}")
+
+    def _set_kokoro_ui(self, on):
+        """Show/hide kokoro-only knob rows and swap prompt hint/tooltip."""
+        try:
+            for row in (self.voice_row, self.speed_row, self.preset_row):
+                row.visible = on
+            for row in (self.len_row, self.steps_row, self.var_row,
+                        self.cfg_row, self.seed_row, self.mode_row):
+                row.visible = not on
+            if on:
+                self.prompt.hint_text = VOICE_HINT
+                self.prompt.tooltip = VOICE_TOOLTIP
+                self.prompt.value = self.preset_texts.get("greeting", "")
+            else:
+                self.prompt.hint_text = SFX_HINT
+                self.prompt.tooltip = SFX_TOOLTIP
+            # update controls that exist on the page
+            for ctrl in (self.voice_row, self.speed_row, self.preset_row,
+                         self.len_row, self.steps_row, self.var_row,
+                         self.cfg_row, self.seed_row, self.mode_row,
+                         self.prompt):
+                try:
+                    ctrl.update()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _apply_preset(self, event=None):
+        """PRESET dropdown selection: fill the prompt with the preset text."""
+        key = self.preset_dd.value or "greeting"
+        text = self.preset_texts.get(key, "")
+        if text:
+            self.prompt.value = text
+            try:
+                self.prompt.update()
+            except Exception:
+                pass
+
+    def _refresh_voice_list(self):
+        """Fetch live voice list from GET /v1/voices; fall back to static."""
+        try:
+            vids = voice_client.voices()
+            if not vids:
+                raise ValueError("empty voice list")
+        except Exception as e:
+            self.toast(f"voice list: using fallback ({type(e).__name__})")
+            vids = VOICE_FALLBACK
+        with self._voice_list_lock:
+            self._voice_list = vids
+        # preserve current selection if still valid
+        cur = self.voice_dd.value or config.KOKORO_DEFAULT_VOICE
+        if cur not in vids:
+            cur = config.KOKORO_DEFAULT_VOICE if config.KOKORO_DEFAULT_VOICE in vids else vids[0]
+        try:
+            self.voice_dd.options = [ft.dropdown.Option(v) for v in vids]
+            self.voice_dd.value = cur
+            self.voice_dd.update()
+        except Exception:
+            pass
 
     def _apply_backend_knobs(self):
         """STEPS/CFG options+defaults per backend — the semantics differ:
@@ -989,6 +1147,9 @@ class App:
             self.toast("already generating — STOP to abort")
             return
         self._sync_engine()  # knob-selected engine wins, events or no events
+        if self._backend == "kokoro":
+            self._generate_voice(prompt)
+            return
         dur, steps, n, mode, seeds, cfg = self.read_settings()
         self._job = {"prompt": prompt, "dur": dur, "steps": steps,
                      "n": n, "seeds": seeds, "mode": mode, "cfg": cfg}
@@ -1007,7 +1168,100 @@ class App:
             "out_dir": config.CACHE_DIR,
         })
 
+    # ---------- kokoro voice generate (t2) ----------
+    def _generate_voice(self, prompt):
+        """Kokoro TTS branch of generate(). Runs the HTTP synthesize on a
+        page thread (never blocks the UI thread) and delivers the result
+        through the SAME ClipRow/hist_row/timeline/autoplay/title paths as
+        the SFX engines — a voice clip is a plain wav on disk.
+
+        Token guard: the token is captured at dispatch and checked on
+        delivery. STOP or an engine switch mid-synthesis bumps the token;
+        the stale result is discarded (never reaches history) and the wav
+        is removed. Synthesis is 1-3 s on M3 Max and voice_client only
+        writes the file after the full response body arrives, so there is
+        no mid-write partial file to clean — the token check covers the
+        whole stale window."""
+        self._gen_token += 1
+        token = self._gen_token
+        voice = self.voice_dd.value or config.KOKORO_DEFAULT_VOICE
+        speed_label = self.speed_dd.value or "1x"
+        try:
+            speed = float(speed_label.rstrip("x"))
+        except (ValueError, AttributeError):
+            speed = 1.0
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(config.CACHE_DIR, f"voice_{stamp}.wav")
+        self.rows = []
+        self.page.run_thread(self.refresh)
+        self.set_busy(True, f"synthesizing · {voice} · {speed_label}")
+        self.page.run_thread(self._voice_worker, token, prompt, voice,
+                             speed, out_path)
+
+    def _voice_worker(self, token, prompt, voice, speed, out_path):
+        """Page thread: blocking HTTP synthesize + delivery under token
+        guard. Any exception routes through the same toast/status path as
+        an engine error so the UI never sits on WAIT… after a failure."""
+        try:
+            voice_client.synthesize(
+                text=prompt, voice=voice, speed=speed, out_path=out_path,
+                timeout=120.0)
+        except Exception as e:
+            self.page.run_thread(self._voice_result, token, None,
+                                 f"{type(e).__name__}: {e}", prompt, voice,
+                                 speed, out_path)
+            return
+        self.page.run_thread(self._voice_result, token, out_path, None,
+                             prompt, voice, speed, out_path)
+
+    def _voice_result(self, token, path, err, prompt, voice, speed,
+                      out_path):
+        """Page thread: deliver (or discard) one synthesize result.
+
+        Token guard: if the token moved (STOP / engine switch / a newer
+        generate), the clip is stale — remove the partial file and return
+        without touching history or the workbench."""
+        if token != self._gen_token:
+            try:
+                if path and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
+            return
+        if err is not None:
+            self.set_busy(False)
+            self.toast(f"voice error: {err}")
+            return
+        try:
+            _chans, dur = audio_utils.read_wav_channels(path)
+            rms_val = audio_utils.rms(
+                np.asarray(_chans[0], dtype=np.float32))
+        except Exception:
+            # undecodable wav (server bug / truncated payload) — fail loudly
+            self.set_busy(False)
+            self.toast("voice: unreadable wav from server")
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
+            return
+        self._job = {"prompt": prompt, "voice": voice, "speed": speed,
+                     "dur": dur}
+        self.rows = []
+        self.page.run_thread(self.refresh)
+        self._add_clip(path, rms_val, False)
+        self.set_busy(False)
+        self.page.run_thread(self._autoplay)
+
     def stop_all(self, event=None):
+        self._gen_token += 1          # discard stale voice result
+        if self._backend == "kokoro":
+            # no engine host to kill — playback stop only (t2 spec)
+            for r in self.rows:
+                r.stop()
+            self.set_busy(False, "stopped")
+            return
         self.engine.stop()
         for r in self.rows:
             r.stop()
@@ -1059,16 +1313,25 @@ class App:
             else:
                 durable = path
             job = self._job or {}
-            seeds = job.get("seeds") or [None]
             prompt = (job.get("prompt") or "")[:80]
+            if job.get("voice"):
+                # kokoro voice clip (t2): voice params, no seed — the
+                # "duration" was measured from the wav in _voice_result
+                params = {"engine": "kokoro-82m", "voice": job.get("voice"),
+                          "speed": job.get("speed")}
+                seed_val = None
+                dur_val = float(job.get("dur") or 0.0)
+            else:
+                seeds = job.get("seeds") or [None]
+                params = {"seed": seeds[0],
+                          "engine": config.ENGINE_NAME,
+                          "mode": job.get("mode", config.MODE_DEFAULT),
+                          "steps": job.get("steps"), "cfg": job.get("cfg")}
+                seed_val = seeds[0]
+                dur_val = job.get("dur") or 5.0
             with self._db_lock:
                 cid = history_store.add_clip(
-                    self.hist, prompt,
-                    {"seed": seeds[0], "engine": config.ENGINE_NAME,
-                     "mode": job.get("mode", config.MODE_DEFAULT),
-                     "steps": job.get("steps"), "cfg": job.get("cfg")},
-                    seeds[0],
-                    job.get("dur") or 5.0,
+                    self.hist, prompt, params, seed_val, dur_val,
                     durable, rms)
             self.page.run_thread(self.reload_history)
             if prompt:
@@ -1229,7 +1492,8 @@ class App:
             self.toast(f"finder: {e}")
 
     def shutdown(self, e=None):
-        self.engine.stop()
+        self._gen_token += 1          # discard stale voice result
+        self.engine.stop()            # no-op in kokoro mode (no host)
         for r in self.rows:
             r.stop()
 

@@ -23,7 +23,12 @@ app.py  ──►  engine_client.py  ──stdin (JSONL job)──►  engine_cl
 ```
 
 Two engine hosts sit behind that same JSONL protocol: `engine_cli.py`
-(SA3 backend, torch/MPS) and `engine_cli_moss.py` (MOSS backend, MLX).
+(SA3 backend, torch/MPS) and `engine_cli_moss.py` (MOSS backend, MLX). A
+third ENGINE option — **KOKORO · voice (TTS)** — skips the JSONL protocol
+entirely: it talks HTTP to a separate Kokoro-82M server (launchd
+`dev.hermes.kokoro-tts`, port 8770) and synthesizes speech from plain text.
+While KOKORO is active the SFX engine host is stopped (freeing ~5 GB
+resident torch); switching back to SA3/MOSS restores everything.
 
 | File | Role |
 |------|------|
@@ -31,25 +36,38 @@ Two engine hosts sit behind that same JSONL protocol: `engine_cli.py`
 | `engine_client.py` | Spawns and drives the resident engine child (never imports torch) |
 | `engine_cli.py` | SA3 host — the **only** module that touches torch / `stable_audio_3`; one process, many jobs |
 | `engine_cli_moss.py` | MOSS host — `MOSS-SoundEffect v2.0` via `moss-sfx-mlx` (MLX/Metal, no torch) |
+| `voice_client.py` | Kokoro-82M HTTP client (stdlib only): health, voices, synthesize |
 | `audio_utils.py` | WAV read/write, RMS + peak meters, waveform envelopes, resample |
-| `config.py` | Paths, engine defaults, MOSS weights resolution, seed-key rule |
+| `config.py` | Paths, engine defaults, MOSS weights resolution, seed-key rule, Kokoro defaults |
 | `history_store.py` | SQLite history (`.data/history.db`) + parameter presets |
 | `titles.py` | Prompt → 2–4 word clip title via a small oMLX chat model (best effort) |
 
 ## Engines
 
-Two interchangeable backends, selected with the **ENGINE** knob — same
-queue, watchdog, and event machinery:
+Three interchangeable backends, selected with the **ENGINE** knob:
 
-| | SA3 · small-sfx (torch) | MOSS · v2.0 (MLX) |
-|---|---|---|
-| Model | `stable-audio-3-small-sfx` (433M, adversarially post-trained) | `MOSS-SoundEffect-v2.0` (1.3B DiT, flow-matching) |
-| Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) |
-| Output | 44.1 kHz stereo | 48 kHz mono |
-| CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 |
-| Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob |
-| Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A |
-| Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile |
+| | SA3 · small-sfx (torch) | MOSS · v2.0 (MLX) | KOKORO · voice (TTS) |
+|---|---|---|---|
+| Model | `stable-audio-3-small-sfx` (433M, adversarially post-trained) | `MOSS-SoundEffect-v2.0` (1.3B DiT, flow-matching) | `Kokoro-82M-bf16` (82M TTS, separate server) |
+| Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) | HTTP → `dev.hermes.kokoro-tts` (:8770) |
+| Input | SFX prompt (Freesound-caption recipe) | SFX prompt | plain speech text |
+| Output | 44.1 kHz stereo | 48 kHz mono | 24 kHz mono wav |
+| Knobs | LEN · STEPS · N · CFG · SEED-MODE · seed | same (real CFG/steps) | VOICE · SPEED · PRESET |
+| CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 | n/a |
+| Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob | n/a |
+| Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A | none (TTS is deterministic per text+voice) |
+| Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile | ~0.2 s per short phrase (warm) |
+
+**KOKORO mode** swaps the knob stack: LEN/STEPS/N/CFG/SEED rows hide, and
+**VOICE** (54 language/gender IDs, refreshed live from `GET /v1/voices`;
+static fallback list if the server is down), **SPEED** (0.5–1.5×) and
+**PRESET** (quick speech-text fillers) appear. The prompt hint/tooltip swap
+to speech-text wording. Clips land in the same workbench/history/timeline
+machinery as SFX clips (a voice clip is a plain wav); history params record
+`{"engine": "kokoro-82m", "voice": …, "speed": …}` with no seed. STOP or an
+engine switch mid-synthesis discards the stale result via a generation-token
+guard. In KOKORO mode STOP only stops playback — there is no local engine
+host to kill.
 
 **MOSS weights & the oMLX relationship:** oMLX 0.8.5 cannot *serve* this
 model (its runtimes are LLM/VLM/TTS/STT — no text-to-audio), but its HF
@@ -92,9 +110,11 @@ GENERATE reloads it cleanly.
 
 1. Type a prompt — the field grows as you type (**Enter** generates,
    **Shift+Enter** adds a line break).
-2. Pick knobs: **ENGINE** (SA3 or MOSS), **LEN** (duration), **STEPS**,
-   **N** (variants), **CFG**, **SEED-MODE**, and a **seed key**. STEPS/CFG
-   options change meaning per engine — hover for the measured semantics.
+2. Pick knobs: **ENGINE** (SA3, MOSS, or KOKORO), **LEN** (duration),
+   **STEPS**, **N** (variants), **CFG**, **SEED-MODE**, and a **seed key**.
+   STEPS/CFG options change meaning per engine — hover for the measured
+   semantics. In KOKORO mode the knob stack swaps to **VOICE / SPEED /
+   PRESET** and the prompt field asks for speech text.
 3. Clips appear as playable cards — **PLAY** each through the speakers
    (`afplay`). The first non-guarded clip autoplays when a batch finishes.
 4. **EXPORT** writes 44.1 kHz WAV + 48 kHz WAV + m4a/mp3 into
@@ -195,6 +215,15 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
   flet 1.1.4 UI landmines: tuple `padding=(…)` (discards the scene → gray
   window), silent `.on_change` no-ops, CanvasKit gray slabs, nonexistent
   `ft.border.*` functions. No torch/Flet needed.
+- `scripts/test_voice_client.py` — offline Kokoro HTTP client tests against a
+  fake server (synthesize success/error/refused, voices parse, label decoder).
+- `scripts/test_kokoro_ui.py` — headless integration test for the KOKORO
+  engine mode: stub page + fake Kokoro server; verifies engine switch UI,
+  voice list refresh + fallback, generate → ClipRow/history/params, token
+  guard (STOP / engine switch discard stale results), stop_all semantics,
+  and the server-down error path. No torch/Flet needed.
+- `scripts/smoke_voice.py` — live smoke test against the real Kokoro server
+  on :8770 (health, voices, synthesize, wav decode + rms).
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),
   oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
