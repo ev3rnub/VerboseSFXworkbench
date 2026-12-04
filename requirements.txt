@@ -81,3 +81,14 @@ uvloop==0.23.0
 watchdog==7.1.1
 watchfiles==1.3.0
 websockets==17.4
+
+# --- MOSS backend (text-to-SFX via MLX) ---
+# moss-sfx-mlx is GitHub-only (NOT on PyPI); mlx-lm + ftfy are undeclared
+# deps its pipeline imports. Weights come from the oMLX model dir
+# (~/.omlx/models/mlx-community/MOSS-SoundEffect-v2.0-4bit) — oMLX 0.8.5
+# cannot SERVE this model (no text-to-audio runtime), it only stores weights.
+moss-sfx-mlx @ git+https://github.com/xocialize/moss-soundeffect-mlx
+mlx==0.32.5
+mlx-metal==0.32.5
+mlx-lm==0.32.2
+ftfy==6.3.1

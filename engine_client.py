@@ -12,12 +12,15 @@ import threading
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(REPO, "engine_cli.py")
+CLI_MOSS = os.path.join(REPO, "engine_cli_moss.py")
 PYTHON = sys.executable
 
 
 class EngineClient:
-    def __init__(self, device="mps"):
+    def __init__(self, device="mps", backend="sa3"):
         self.device = device
+        self.backend = backend          # "sa3" (torch/MPS) | "moss" (MLX)
+        self._cli = CLI_MOSS if backend == "moss" else CLI
         self._jobs = queue.Queue()
         self._worker = None
         self._proc = None
@@ -105,7 +108,7 @@ class EngineClient:
                     pass
             self._log_f = open(log, "ab")
             proc = subprocess.Popen(
-                [PYTHON, "-u", CLI], stdin=subprocess.PIPE,
+                [PYTHON, "-u", self._cli], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=self._log_f,
                 cwd=REPO, env=env, text=True, bufsize=1)
             self._proc = proc

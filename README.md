@@ -22,14 +22,43 @@ app.py  ──►  engine_client.py  ──stdin (JSONL job)──►  engine_cl
                                                                   torch)
 ```
 
+Two engine hosts sit behind that same JSONL protocol: `engine_cli.py`
+(SA3 backend, torch/MPS) and `engine_cli_moss.py` (MOSS backend, MLX).
+
 | File | Role |
 |------|------|
-| `app.py` | Flet UI — layout, generate / play / export / stop verbs |
-| `engine_client.py` | Spawns and drives the resident `engine_cli.py` child (never imports torch) |
-| `engine_cli.py` | The **only** module that touches torch / `stable_audio_3`; one process, many jobs |
+| `app.py` | Flet UI — layout, generate / play / export / stop verbs, ENGINE switch |
+| `engine_client.py` | Spawns and drives the resident engine child (never imports torch) |
+| `engine_cli.py` | SA3 host — the **only** module that touches torch / `stable_audio_3`; one process, many jobs |
+| `engine_cli_moss.py` | MOSS host — `MOSS-SoundEffect v2.0` via `moss-sfx-mlx` (MLX/Metal, no torch) |
 | `audio_utils.py` | WAV read/write, RMS + peak meters, waveform envelopes, resample |
-| `config.py` | Paths, engine defaults, and the seed-key rule |
+| `config.py` | Paths, engine defaults, MOSS weights resolution, seed-key rule |
 | `history_store.py` | SQLite history (`.data/history.db`) + parameter presets |
+| `titles.py` | Prompt → 2–4 word clip title via a small oMLX chat model (best effort) |
+
+## Engines
+
+Two interchangeable backends, selected with the **ENGINE** knob — same
+queue, watchdog, and event machinery:
+
+| | SA3 · small-sfx (torch) | MOSS · v2.0 (MLX) |
+|---|---|---|
+| Model | `stable-audio-3-small-sfx` (433M, adversarially post-trained) | `MOSS-SoundEffect-v2.0` (1.3B DiT, flow-matching) |
+| Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) |
+| Output | 44.1 kHz stereo | 48 kHz mono |
+| CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 |
+| Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob |
+| Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A |
+| Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile |
+
+**MOSS weights & the oMLX relationship:** oMLX 0.8.5 cannot *serve* this
+model (its runtimes are LLM/VLM/TTS/STT — no text-to-audio), but its HF
+downloader stores the weights under `~/.omlx/models/mlx-community/`, and
+`engine_cli_moss.py` consumes that directory directly. Resolution order:
+`VRSFX_MOSS_DIR` env override → oMLX 4-bit → oMLX bf16 → hub repo
+(auto-download). The `moss-sfx-mlx` package is GitHub-only (not on PyPI)
+and needs `mlx-lm` + `ftfy`, which its metadata forgets to declare — all
+pinned in `requirements.txt`.
 
 ## Setup
 
@@ -61,13 +90,43 @@ GENERATE reloads it cleanly.
 
 ## Using it
 
-1. Type a prompt, press **Enter** (or GENERATE).
-2. Pick knobs: **LEN** (duration), **STEPS**, **N** (variants), **CFG**,
-   **SEED-MODE**, and a **seed key**.
+1. Type a prompt — the field grows as you type (**Enter** generates,
+   **Shift+Enter** adds a line break).
+2. Pick knobs: **ENGINE** (SA3 or MOSS), **LEN** (duration), **STEPS**,
+   **N** (variants), **CFG**, **SEED-MODE**, and a **seed key**. STEPS/CFG
+   options change meaning per engine — hover for the measured semantics.
 3. Clips appear as playable cards — **PLAY** each through the speakers
    (`afplay`). The first non-guarded clip autoplays when a batch finishes.
 4. **EXPORT** writes 44.1 kHz WAV + 48 kHz WAV + m4a/mp3 into
    `.projects/export/`, then reveals the folder in Finder.
+
+### History panel
+
+Every generated clip lands in **HISTORY** (durable copy in
+`.projects/library/`). Each row: **PLAY** (afplay), **FIND** (reveal the wav
+in Finder), **✕** (delete row + wav). The trash icon in the panel header
+wipes all rows — two clicks: the first arms it (red, 4 s fuse). Rows show a
+model-generated title when one exists (see *Auto titles*); hover for the
+full prompt.
+
+### Timeline (chaining clips)
+
+The bottom band is a timeline. **Drag a history row onto it** — or click the
+row's label — to add a clip chip (reorder with ◀ ▶, remove with ✕, **CLEAR**
+empties the band). **SAVE** normalizes every chip (mono→stereo, any sample
+rate→44.1 kHz) and concatenates them in order into one wav under
+`.projects/renders/`, logs it to history as `TIMELINE(n)`, and reveals the
+file. **PREVIEW** plays the same mix through the speakers without saving.
+Source clips are never modified.
+
+### Auto titles
+
+After every generation (and every timeline SAVE) a background thread asks a
+small oMLX chat model — `mlx-community--Phi-3.5-mini-instruct-4bit` by
+default — for a 2–4 word name for the clip; the history row then shows the
+title with the full prompt in its tooltip. Best effort by design: oMLX down,
+timeout, or a rambling answer all fall back to the raw prompt, and nothing
+ever blocks generation. Override with `VRSFX_OMLX_URL` / `VRSFX_TITLE_MODEL`.
 
 ### Seed modes
 
@@ -81,8 +140,31 @@ with the same seed string never collide. Seeds are plain ints in the `1e6`
 space. (Note: bitwise same-seed equality on MPS is RNG luck, not a guarantee —
 reproducibility is gated on RMS, not `torch.equal`.)
 
+### Getting good prompts (measured on this engine)
+
+The small-sfx checkpoint is adversarially post-trained for fast 8-step
+inference — prompt adherence comes from the TEXT, not from cranking knobs:
+
+- **CFG stays at 1.0.** Measured 2026-12-04 (9-clip A/B): cfg 3.0 pins peaks
+  at full scale, cfg 7.0 clips ~9% of samples (audible distortion). The knob
+  is 1.0-only for this reason. Upstream's "try 7.0 for stronger adherence"
+  targets the `-base` checkpoints, not post-trained ones.
+- **Steps > 8 buys nothing measurable** on post-trained checkpoints (~50
+  steps is for `-base` variants). 8 is the sweet spot; 16/32 just cost time.
+- **Write Freesound-style captions.** The model trained on Freesound /
+  AudioSparx audio + metadata; thin prompts land out-of-distribution. The
+  official SFX recipe: **`TrackType: SFX`** tag + core source + the action +
+  mic/production character. Measured: *"ocean waves lapping"* → bass-heavy
+  rumble; a recipe caption → balanced field-recording texture.
+- **Match duration to the sound.** Rhythmic ambience (lapping waves, rain)
+  needs 10–15 s to establish its pattern; one-shots want 1–3 s.
+- **Roll and pick.** The model won't output the same thing twice — one plain
+  prompt measured peak 0.10 one roll and 0.59 another. N=4 in Mode A renders
+  four distinct takes of one prompt in a single batched call.
+
 ### Keyboard
 
+- **Enter** (prompt field) — generate · **Shift+Enter** — new line
 - **Space** — play/stop clip 1 (when a text field is not focused)
 - **Cmd/Ctrl + 1–4** — play/stop variant 1–4
 - **F2** — stop everything
@@ -95,6 +177,7 @@ reproducibility is gated on RMS, not `torch.equal`.)
 .projects/
   library/       durable clip copies (survive a cache wipe)
   export/        EXPORT output
+  renders/       timeline SAVE mixes
 ```
 
 ## Docs
@@ -105,6 +188,9 @@ reproducibility is gated on RMS, not `torch.equal`.)
 - `scripts/smoke_engine.py` — engine probe: load, generate, duration/shape,
   duplicate-RMS, and timing checks. Run it to re-verify the engine on a new
   machine.
+- `scripts/test_timeline_combine.py` — headless timeline test: sample-rate
+  read, resample, combine math, SAVE→history flow on a temp DB, missing-file
+  guards. No torch/Flet/engine needed.
 
 ## License
 

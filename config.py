@@ -23,6 +23,13 @@ CACHE_DIR = os.path.join(REPO, ".cache")      # wav scratch (wiped any time)
 DB_PATH = os.path.join(REPO, ".data", "history.db")
 PROJECTS_DIR = os.path.join(REPO, ".projects")  # SFX Projects = persistent libs
 
+# --- auto titles (t5): a small oMLX chat model names history clips ---
+OMLX_BASE_URL = os.environ.get("VRSFX_OMLX_URL",
+                               "http://127.0.0.1:8000/v1")
+TITLE_MODEL = os.environ.get(
+    "VRSFX_TITLE_MODEL", "mlx-community--Phi-3.5-mini-instruct-4bit")
+TITLE_TIMEOUT_S = 30.0     # oMLX may cold-load the model on first call
+
 def ensure_dirs():
     for d in (CACHE_DIR, os.path.dirname(DB_PATH), PROJECTS_DIR):
         os.makedirs(d, exist_ok=True)
@@ -36,9 +43,46 @@ ENGINE_NAME = "sa3-small-sfx"   # config-only token: the seed KEY is
                                 # history identity, not an API name.
 MODE_DEFAULT = "mode-a"         # one seed per prompt (mode-b = ladder)
 DURATION = 5.0                  # request length; engine returns EXACTLY this
-STEPS = 8
-CFG_SCALE = 1.0
-SAMPLE_RATE = 44100
+STEPS = 8                       # measured: 16/32 change nothing on post-trained
+CFG_SCALE = 1.0                 # measured 2026-12-04: >1.0 overdrives the
+                                # post-trained checkpoint (3.0 pins peaks at
+                                # 1.0, 7.0 clips ~9% of samples at full scale
+                                # = distortion). Upstream's "try 7.0" targets
+                                # base checkpoints, not post-trained ones.
+SAMPLE_RATE = 44100             # SA3 output rate
+
+# --- MOSS backend (MOSS-SoundEffect v2.0, MLX) ---
+# oMLX 0.8.5 CANNOT serve this model (LLM/VLM/TTS/STT only — no text-to-audio
+# runtime), but its HF downloader puts the weights in its model dir, and
+# moss-sfx-mlx (GitHub-only package: pip install
+# git+https://github.com/xocialize/moss-soundeffect-mlx mlx-lm ftfy) consumes
+# that dir directly. Resolution order: env override -> oMLX dirs (4bit, then
+# bf16) -> None (pipeline falls back to the hub repo and downloads itself).
+MOSS_WEIGHTS_DIR_ENV = "VRSFX_MOSS_DIR"
+MOSS_WEIGHTS_CANDIDATES = (
+    "mlx-community/MOSS-SoundEffect-v2.0-4bit",
+    "mlx-community/MOSS-SoundEffect-v2.0-bf16",
+)
+MOSS_HUB_REPO = "mlx-community/MOSS-SoundEffect-v2.0-4bit"
+MOSS_SAMPLE_RATE = 48000        # DAC VAE output rate (SA3 is 44100)
+MOSS_MAX_SECONDS = 30.0         # upstream cap; LENGTHS already tops out here
+MOSS_STEPS_DEFAULT = 50         # flow-matching DiT: steps are a REAL knob
+MOSS_STEPS_OPTIONS = ("25", "50", "100", "200")
+MOSS_CFG_DEFAULT = 4.0          # documented default; guidance WORKS on MOSS
+MOSS_CFG_OPTIONS = ("1.0", "2.0", "4.0", "7.0")
+
+
+def moss_weights_dir():
+    """Local weights dir with converted mlx/{dit,vae}.safetensors, or None."""
+    env = os.environ.get(MOSS_WEIGHTS_DIR_ENV, "")
+    cands = ([env] if env else []) + [
+        os.path.join(os.path.expanduser("~/.omlx/models"), c)
+        for c in MOSS_WEIGHTS_CANDIDATES
+    ]
+    for d in cands:
+        if d and os.path.isfile(os.path.join(d, "mlx", "dit.safetensors")):
+            return d
+    return None
 
 # --- batch / pacing (N14 probe on M3 Max: batch4 = 1.5 s vs 2×1 = 2.7 s —
 #     batching SAVES time here; the old 'batch4 ≈ batch1×4' claim was

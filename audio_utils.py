@@ -249,3 +249,41 @@ def resample_to(path: str, dest: str, sr_out: int = 48000) -> str:
         axis=1)
     return save_wav(dest, stacked, sr_out)
 
+
+def read_sample_rate(path: str) -> int:
+    """Sample rate from the fmt chunk (timeline normalize helper).
+    Same RIFF walk as the readers above; bytes-on-disk facts documented
+    there apply here."""
+    with open(path, "rb") as f:
+        blob = f.read()
+    if blob[:4] != b"RIFF" or blob[8:12] != b"WAVE":
+        raise ValueError("read_sample_rate: not a RIFF/WAVE file")
+    i = 12
+    while i + 8 <= len(blob):
+        cid = blob[i:i + 4]
+        sz = int.from_bytes(blob[i + 4:i + 8], "little")
+        avail = len(blob) - i - 8
+        if cid == b"fmt ":
+            fmt = blob[i + 8:i + 8 + min(sz, avail)]
+            if len(fmt) < 8:
+                raise ValueError("read_sample_rate: fmt chunk too short")
+            return int.from_bytes(fmt[4:8], "little")
+        i += 8 + sz + (sz & 1)
+    raise ValueError("read_sample_rate: fmt chunk not found")
+
+
+def resample_array(chans, sr_in: int, sr_out: int):
+    """Linear resample of in-memory channel arrays (timeline combine).
+    File-based resample_to keeps its own proven path. Returns a list of
+    1-D float64 arrays; sr_in == sr_out is a no-op copy."""
+    if not chans:
+        return list(chans)
+    if sr_in == sr_out or sr_in <= 0:
+        return [np.asarray(c, dtype=np.float64) for c in chans]
+    n_in = len(chans[0])
+    n_out = max(1, int(round(n_in * sr_out / sr_in)))
+    t_in = np.linspace(0.0, 1.0, n_in, endpoint=False)
+    t_out = np.linspace(0.0, 1.0, n_out, endpoint=False)
+    return [np.interp(t_out, t_in, np.asarray(c, dtype=np.float64))
+            for c in chans]
+

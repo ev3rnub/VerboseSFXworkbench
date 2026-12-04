@@ -36,11 +36,13 @@ import threading
 import time
 
 import flet as ft
+import numpy as np
 
 import audio_utils
 import config
 import engine_client
 import history_store
+import titles
 
 WIDTH, HEIGHT = 1280, 800
 DESIGN_W, DESIGN_H = 1280.0, 800.0
@@ -88,6 +90,8 @@ def envelope_bars(envelope, n=72, height=40):
 LENGTHS = ["0.5s", "1s", "2s", "3s", "5s", "7s", "10s", "15s", "30s"]
 VARIANTS = [str(i) for i in range(1, config.BATCH_CAP + 1)]
 SEED_MODES = ["A · one-seed", "B · per-variant (ladder)"]
+ENGINE_LABELS = ["SA3 · small-sfx (torch)", "MOSS · v2.0 (MLX)"]
+ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss")))
 
 
 class ClipRow:
@@ -244,17 +248,25 @@ class App:
         self._job = None
         self._busy = False
         self._exporting = False
+        self._backend = "sa3"
+        self._del_all_armed = False
+        self.timeline_items = []   # [{path, prompt, dur}] — bottom chain
         self._scale = 1.0
 
         self.engine = engine_client.EngineClient(
-            device=os.environ.get("VRSFX_DEVICE", "mps"))
+            device=os.environ.get("VRSFX_DEVICE", "mps"),
+            backend=self._backend)
         self.engine.set_sink(self.on_engine_event)
         self.engine.start_worker()
 
         # ---------- prompt (the ONE typing layer, R6) ----------
         self.prompt = ft.TextField(
             value="metallic clang, reverb tail",
-            hint_text="type a prompt, press Enter",
+            hint_text="type a prompt · Enter generates · Shift+Enter new line",
+            multiline=True, min_lines=2, max_lines=6, shift_enter=True,
+            tooltip="SFX recipe (measured): 'TrackType: SFX' + core source + "
+                    "action + mic/production detail, Freesound-caption style; "
+                    "match duration to the sound — see README",
             text_size=13, text_style=ft.TextStyle(font_family=MONO, size=13),
             hint_style=ft.TextStyle(size=11, color=MUT),
             filled=True, bgcolor=PANEL,
@@ -271,14 +283,17 @@ class App:
             on_click=lambda e: self.stop_all())
 
         # ---------- knobs (the engine's REAL params only, §5) ----------
-        def knob(name, value, items, width=74):
+        def knob(name, value, items):
+            # dropdowns EXPAND across the card (user request 2026-12-04);
+            # labels get a fixed column so dropdown edges align
             dd = ft.Dropdown(
                 value=value, options=[ft.dropdown.Option(i) for i in items],
-                width=width, text_size=11,
+                expand=True, text_size=11,
                 text_style=ft.TextStyle(font_family=MONO, size=11),
                 border=FIELD_BORDER)
             row = ft.Row([
-                ft.Text(name, size=9, color=MUT, font_family=MONO), dd],
+                ft.Text(name, size=9, color=MUT, font_family=MONO,
+                        width=58), dd],
                 spacing=4,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
             return row, dd
@@ -288,21 +303,36 @@ class App:
         len_default = f"{config.DURATION:g}s"
         if len_default not in LENGTHS:
             len_default = "5s"
-        steps_default = str(config.STEPS)
-        steps_opts = [steps_default] + [s for s in ("8", "16", "32")
-                                        if s != steps_default]
-        cfg_default = f"{config.CFG_SCALE:.1f}"
-        cfg_opts = [cfg_default] + [c for c in ("1.0", "3.0", "7.0")
-                                    if c != cfg_default]
 
-        self.len_row, self.len_dd = knob("LEN", len_default, LENGTHS, 88)
-        self.steps_row, self.steps_dd = knob("STEPS", steps_default,
-                                             steps_opts, 64)
-        self.var_row, self.var_dd = knob("N", "1", VARIANTS, 56)
-        self.cfg_row, self.cfg_dd = knob("CFG", cfg_default, cfg_opts, 72)
-        self.mode_row, self.mode_dd = knob("SEED-MODE", SEED_MODES[0], SEED_MODES, 190)
+        self.eng_row, self.eng_dd = knob("ENGINE", ENGINE_LABELS[0],
+                                         ENGINE_LABELS)
+        # flet 1.1.4 Dropdown has NO on_change — the selection event is
+        # on_select (material/dropdown.py). Assigning on_change was a
+        # silent no-op attribute: the knob moved client-side but
+        # switch_engine never fired (STEPS/CFG stuck on SA3 values).
+        self.eng_dd.on_select = lambda e: self.switch_engine()
+        self.eng_row.tooltip = (
+            "SA3 = stable-audio-3 small-sfx (torch/MPS, 44.1 kHz stereo, "
+            "post-trained — CFG locked to 1.0). MOSS = MOSS-SoundEffect "
+            "v2.0 (MLX, 48 kHz mono, weights from the oMLX model dir — "
+            "real CFG/steps guidance).")
+        self.len_row, self.len_dd = knob("LEN", len_default, LENGTHS)
+        self.steps_row, self.steps_dd = knob("STEPS", "8", ["8"])
+        self.var_row, self.var_dd = knob("N", "1", VARIANTS)
+        self.cfg_row, self.cfg_dd = knob("CFG", "1.0", ["1.0"])
+        self.steps_row.tooltip = (
+            "SA3: >8 buys nothing (post-trained ckpt). MOSS: 25–200 — "
+            "more steps = slower but finer detail.")
+        self.cfg_row.tooltip = (
+            "SA3: 1.0 ONLY — measured 2026-12-04: cfg>1 clips the "
+            "post-trained ckpt (3.0 pins peaks, 7.0 ~9% of samples at full "
+            "scale). MOSS: real guidance, 4.0 default.")
+        # fills STEPS/CFG options+defaults for the active backend
+        self._apply_backend_knobs()
+        self.mode_row, self.mode_dd = knob("SEED-MODE", SEED_MODES[0],
+                                           SEED_MODES)
         self.seed_str = ft.TextField(
-            value="impact", width=110, text_size=11,
+            value="impact", expand=True, text_size=11,
             text_style=ft.TextStyle(font_family=MONO, size=11),
             border=FIELD_BORDER,
             on_focus=lambda e: self.release_ring(),
@@ -319,11 +349,17 @@ class App:
             content="FINDER", width=90, height=44,
             on_click=lambda e: self.reveal_export(),
             tooltip="Reveal last export folder in Finder")
-        knob_row = ft.Row(
-            controls=[self.len_row, self.steps_row, self.var_row, self.cfg_row,
-                      self.seed_str, self.mode_row],
-            spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            wrap=True)
+        self.seed_row = ft.Row(
+            [ft.Text("SEED", size=9, color=MUT, font_family=MONO,
+                     width=58), self.seed_str],
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        # vertical stack — every knob expands across the full card width
+        self.knob_row = ft.Column(
+            controls=[self.eng_row, self.len_row, self.steps_row,
+                      self.var_row, self.cfg_row, self.seed_row,
+                      self.mode_row],
+            spacing=6)
 
         self.status = ft.Text("engine: warming up…", size=10, color=MUT,
                               font_family=MONO)
@@ -354,7 +390,7 @@ class App:
                     ft.Divider(color=BORDER, height=1),
                     ft.Text("KNOBS", size=10, weight=ft.FontWeight.BOLD,
                             color=TXT, font_family=MONO),
-                    knob_row,
+                    self.knob_row,
                     ft.Divider(color=BORDER, height=1),
                     self.status,
                 ],
@@ -376,6 +412,10 @@ class App:
                 left=ft.BorderSide(1, BORDER),
                 right=ft.BorderSide(1, BORDER)))
 
+        self.del_all_btn = ft.IconButton(
+            ft.Icons.DELETE_OUTLINE, icon_size=14, icon_color=MUT,
+            on_click=self.delete_all_history,
+            tooltip="Delete ALL history + wav files — click twice to confirm")
         self.right = ft.Container(
             content=ft.Column(
                 controls=[
@@ -383,6 +423,7 @@ class App:
                         ft.Text("CONTEXT", size=11, weight=ft.FontWeight.BOLD,
                                 color=TXT, font_family=MONO),
                         ft.Container(expand=True),
+                        self.del_all_btn,
                         ft.IconButton(ft.Icons.REFRESH, icon_size=14,
                                       icon_color=MUT,
                                       on_click=lambda e:
@@ -390,8 +431,8 @@ class App:
                                       tooltip="reload history")],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                     ft.Divider(color=BORDER, height=1),
-                    ft.Text("HISTORY — click PLAY to audition", size=9, color=MUT,
-                            font_family=MONO),
+                    ft.Text("HISTORY — PLAY · FIND · ✕ delete", size=9,
+                            color=MUT, font_family=MONO),
                     self.hist_list,
                 ],
                 spacing=6, expand=True),
@@ -402,9 +443,49 @@ class App:
                       expand=True, spacing=0,
                       alignment=ft.MainAxisAlignment.START,
                       vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        # ---------- timeline (bottom band, full window width) ----------
+        self.tl_total_lbl = ft.Text("0.0s · 0 clip(s)", size=10, color=MUT,
+                                    font_family=MONO)
+        self.tl_strip = ft.DragTarget(
+            content=ft.Row(spacing=6, height=92, scroll=ft.ScrollMode.AUTO,
+                           vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            group="sfx-clip",
+            on_accept=lambda e: self._tl_on_drop(e))
+        self.tl_preview_btn = ft.FilledTonalButton(
+            content="PREVIEW", width=84, height=30,
+            on_click=lambda e: self._tl_preview(),
+            tooltip="Play the combined result (afplay, not saved to history)")
+        self.tl_save_btn = ft.FilledButton(
+            content="SAVE", width=70, height=30,
+            bgcolor=ACCENT, color="#0E0E10",
+            on_click=lambda e: self._tl_save(),
+            tooltip="Combine timeline clips into one 44.1 kHz stereo wav "
+                    "(.projects/renders) + history entry")
+        self.tl_clear_btn = ft.FilledTonalButton(
+            content="CLEAR", width=70, height=30,
+            on_click=lambda e: self._tl_clear(),
+            tooltip="Remove every clip from the timeline")
+        self.timeline_card = ft.Container(
+            height=150, bgcolor=PANEL, padding=(10, 12),
+            border=ft.Border(top=ft.BorderSide(1, BORDER)),
+            content=ft.Column(spacing=6, controls=[
+                ft.Row([
+                    ft.Text("TIMELINE", size=10,
+                            weight=ft.FontWeight.BOLD, color=TXT,
+                            font_family=MONO),
+                    self.tl_total_lbl,
+                    ft.Container(expand=True),
+                    self.tl_preview_btn, self.tl_save_btn,
+                    self.tl_clear_btn],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                self.tl_strip]))
         self.page.padding = 0
-        self.page.add(band)
+        self.page.add(ft.Column(controls=[band, self.timeline_card],
+                                spacing=0, expand=True))
         self.band = band
+        self._render_timeline()
         self.page.on_resize = self.apply_scale
         self.page.on_keyboard_event = self.on_key
         self.page.on_disconnect = self.shutdown
@@ -448,17 +529,16 @@ class App:
                             (self.export_btn, 90), (self.reveal_btn, 90)):
                 btn.height = 44 * s
                 btn.width = bw * s
-            for dd, bw in ((self.len_dd, 88), (self.steps_dd, 64),
-                           (self.var_dd, 56), (self.cfg_dd, 72),
-                           (self.mode_dd, 190)):
+            for dd in (self.eng_dd, self.len_dd, self.steps_dd,
+                       self.var_dd, self.cfg_dd, self.mode_dd):
                 dd.text_size = 11 * s
                 dd.text_style = ft.TextStyle(font_family=MONO, size=11 * s)
-                dd.width = bw * s
             if self.rows:
                 self.refresh()
             else:
                 self.lane_list.controls = [self.empty_lane()]
             self.render_history()
+            self._render_timeline()
             self.page.update()
         except Exception:
             pass
@@ -482,29 +562,358 @@ class App:
         self.render_history()
 
     def render_history(self):
+        # recent() layout: 0=id 1=created_at 2=prompt 3=seed 4=path 5=rms
+        # 6=ok 7=title (t5 — model-generated name, None until it lands)
         items = []
         for r in self._hist_rows:
-            prompt = (r[1] or "")[:48]
-            path = r[3]
-            rms = float(r[4]) if r[4] is not None else 0.0
-            ok = bool(r[5])
+            cid = r[0]
+            raw_prompt = r[2] or ""
+            prompt = raw_prompt[:48]
+            title = (r[7] if len(r) > 7 else None) or ""
+            path = r[4]
+            rms = float(r[5]) if r[5] is not None else 0.0
+            ok = bool(r[6])
             s = self._scale
+            has_file = bool(path and os.path.isfile(path))
             play = ft.FilledTonalButton(
-                content="PLAY", width=64 * s, height=28 * s,
-                disabled=not (path and os.path.isfile(path)),
+                content="PLAY", width=58 * s, height=28 * s,
+                disabled=not has_file,
                 on_click=lambda e, p=path, t=prompt, m=rms:
                 self.from_history(t, p, m, play=True))
-            label = ft.Text(("✗ " if not ok else "") + prompt, size=10 * s,
-                            color=MUT if not ok else TXT, font_family=MONO,
-                            expand=True)
-            items.append(ft.Row([play, label], spacing=6,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER))
+            find = ft.FilledTonalButton(
+                content="FIND", width=50 * s, height=28 * s,
+                disabled=not has_file,
+                on_click=lambda e, p=path: self.reveal_history_file(p),
+                tooltip="Reveal this wav in Finder")
+            dele = ft.FilledTonalButton(
+                content="✕", width=34 * s, height=28 * s,
+                on_click=lambda e, i=cid, p=path:
+                self.delete_history_row(i, p),
+                tooltip="Delete this clip from history + its wav file")
+            label = ft.GestureDetector(
+                expand=True,
+                on_tap=lambda e, p=path, t=prompt: self._tl_add(p, t),
+                tooltip=(f"{raw_prompt}\n\n" if title else "")
+                        + "click = add to timeline · drag the row = chain it",
+                content=ft.Text(("✗ " if not ok else "") + (title or prompt),
+                                 size=10 * s,
+                                 color=MUT if not ok else TXT,
+                                 font_family=MONO))
+            row = ft.Row([play, find, dele, label], spacing=5,
+                         vertical_alignment=ft.CrossAxisAlignment.CENTER)
+            if path and os.path.isfile(path):
+                drag = ft.Draggable(content=row, group="sfx-clip")
+                drag._payload = {"path": path, "prompt": prompt}
+                items.append(drag)
+            else:
+                items.append(row)
         self.hist_list.controls = items or [
             ft.Text("(empty)", size=10, color=MUT, font_family=MONO)]
         try:
             self.hist_list.update()
         except Exception:
             pass
+
+    # ---------- history delete / reveal ----------
+    def delete_history_row(self, clip_id, path=None):
+        with self._db_lock:
+            gone = history_store.delete_clip(self.hist, clip_id)
+        target = gone or path
+        removed_file = False
+        try:
+            if target and os.path.isfile(target):
+                os.remove(target)
+                removed_file = True
+        except OSError:
+            pass
+        self.reload_history()
+        self.toast("deleted clip" + (" + wav file" if removed_file else ""))
+
+    def delete_all_history(self, e=None):
+        """Two-click confirm: first click arms the trash icon (red, 4 s
+        fuse), second click wipes every row + its durable library wav.
+        .cache scratch wavs are left alone — workbench cards reference
+        them, and that dir is wipe-anytime by design."""
+        if not self._del_all_armed:
+            self._del_all_armed = True
+            try:
+                self.del_all_btn.icon_color = "#FF5555"
+                self.del_all_btn.update()
+            except Exception:
+                pass
+            self.toast("click the trash icon AGAIN to delete ALL history + wavs")
+            threading.Timer(4.0, self._disarm_del_all).start()
+            return
+        self._disarm_del_all()
+        with self._db_lock:
+            count, paths = history_store.delete_all_clips(self.hist)
+        removed = 0
+        for p in paths:
+            try:
+                if p and os.path.isfile(p):
+                    os.remove(p)
+                    removed += 1
+            except OSError:
+                pass
+        self.reload_history()
+        self.toast(f"history cleared — {count} row(s), {removed} wav(s) removed")
+
+    def _disarm_del_all(self):
+        self._del_all_armed = False
+        try:
+            self.del_all_btn.icon_color = MUT
+            self.del_all_btn.update()
+        except Exception:
+            pass
+
+    def reveal_history_file(self, path):
+        if path and os.path.isfile(path):
+            try:
+                subprocess.Popen(["open", "-R", path])
+            except Exception as ex:
+                self.toast(f"finder: {ex}")
+        else:
+            self.toast("file no longer on disk")
+
+    # ---------- timeline ----------
+    def _tl_on_drop(self, e):
+        """DragTarget on_accept: flet 1.1.4 Draggable has no data field,
+        so the payload rides on the source control (event.src._payload)."""
+        src = getattr(e, "src", None)
+        payload = getattr(src, "_payload", None) if src is not None else None
+        if payload:
+            self._tl_add(payload.get("path"), payload.get("prompt", ""))
+
+    def _tl_add(self, path, prompt):
+        if not path or not os.path.isfile(path):
+            self.toast("clip file is gone — nothing to add")
+            return
+        try:
+            _chans, dur = audio_utils.read_wav_channels(path)
+        except Exception:
+            dur = 0.0
+        self.timeline_items.append(
+            {"path": path, "prompt": (prompt or "")[:40], "dur": dur})
+        self._render_timeline()
+        self.toast(f"+ timeline: {len(self.timeline_items)} clip(s), "
+                   f"{self._tl_total():.1f}s total")
+
+    def _tl_remove(self, i):
+        if 0 <= i < len(self.timeline_items):
+            self.timeline_items.pop(i)
+            self._render_timeline()
+
+    def _tl_move(self, i, d):
+        j = i + d
+        if (0 <= i < len(self.timeline_items)
+                and 0 <= j < len(self.timeline_items)):
+            (self.timeline_items[i], self.timeline_items[j]) = \
+                (self.timeline_items[j], self.timeline_items[i])
+            self._render_timeline()
+
+    def _tl_clear(self):
+        self.timeline_items = []
+        self._render_timeline()
+
+    def _tl_total(self):
+        return sum(float(it.get("dur") or 0.0) for it in self.timeline_items)
+
+    def _render_timeline(self):
+        s = self._scale
+        chips = []
+        if not self.timeline_items:
+            chips.append(ft.Container(
+                content=ft.Text("Drag a history clip here — or click its "
+                                "prompt to add. SAVE chains them into one "
+                                "wav.",
+                                size=10 * s, color=MUT, font_family=MONO),
+                padding=(10, 8), bgcolor="#1A1814",
+                border=ft.Border.all(1, BORDER), border_radius=6))
+        for i, it in enumerate(self.timeline_items):
+            chips.append(ft.Container(
+                width=170 * s, padding=(8, 6), bgcolor=PANEL,
+                border=ft.Border.all(1, BORDER), border_radius=6,
+                content=ft.Column(spacing=3, controls=[
+                    ft.Text(f"{i + 1}. {it['prompt'][:22]}", size=9 * s,
+                            color=TXT, font_family=MONO),
+                    ft.Row(spacing=2, controls=[
+                        ft.IconButton(ft.Icons.CHEVRON_LEFT,
+                                      icon_size=13 * s, icon_color=MUT,
+                                      on_click=lambda e, k=i:
+                                      self._tl_move(k, -1)),
+                        ft.Text(f"{it['dur']:.1f}s", size=8 * s, color=MUT,
+                                font_family=MONO),
+                        ft.IconButton(ft.Icons.CHEVRON_RIGHT,
+                                      icon_size=13 * s, icon_color=MUT,
+                                      on_click=lambda e, k=i:
+                                      self._tl_move(k, 1)),
+                        ft.IconButton(ft.Icons.CLOSE, icon_size=13 * s,
+                                      icon_color="#FF5555",
+                                      on_click=lambda e, k=i:
+                                      self._tl_remove(k)),
+                    ],
+                        alignment=ft.MainAxisAlignment.CENTER),
+                ])))
+        try:
+            self.tl_strip.content.controls = chips
+            self.tl_total_lbl.value = (
+                f"{self._tl_total():.1f}s · {len(self.timeline_items)} "
+                "clip(s)")
+            self.tl_strip.update()
+            self.tl_total_lbl.update()
+        except Exception:
+            pass
+
+    def _tl_combine(self, items):
+        """Normalize every clip to 44.1 kHz stereo float and concatenate
+        in chip order. MOSS renders 48 kHz mono; SA3 44.1 kHz stereo —
+        both land here without touching the source files."""
+        target_sr = config.SAMPLE_RATE
+        chunks = []
+        for it in items:
+            chans, _dur = audio_utils.read_wav_channels(it["path"])
+            sr = audio_utils.read_sample_rate(it["path"])
+            chans = audio_utils.resample_array(chans, sr, target_sr)
+            if not chans:
+                continue
+            if len(chans) == 1:
+                chans = [chans[0], chans[0]]      # mono -> stereo
+            elif len(chans) > 2:
+                chans = chans[:2]
+            chunks.append(np.stack([np.asarray(c, dtype=np.float32)
+                                    for c in chans], axis=1))
+        if not chunks:
+            raise ValueError("no readable clips in timeline")
+        return np.concatenate(chunks, axis=0)
+
+    def _tl_save(self):
+        items = [it for it in self.timeline_items
+                 if it.get("path") and os.path.isfile(it["path"])]
+        skipped = len(self.timeline_items) - len(items)
+        if not items:
+            self.toast("timeline is empty — add clips first")
+            return
+        dest_dir = os.path.join(config.PROJECTS_DIR, "renders")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(dest_dir, f"timeline_{stamp}.wav")
+        try:
+            combined = self._tl_combine(items)
+            os.makedirs(dest_dir, exist_ok=True)
+            audio_utils.save_wav(path, combined, config.SAMPLE_RATE)
+        except Exception as e:
+            self.toast(f"timeline save failed: {type(e).__name__}: {e}")
+            return
+        total = len(combined) / float(config.SAMPLE_RATE)
+        rms_val = audio_utils.rms(combined)
+        desc = f"TIMELINE ({len(items)}): {items[0].get('prompt', '')[:48]}"
+        with self._db_lock:
+            cid = history_store.add_clip(
+                self.hist, desc,
+                {"engine": "timeline",
+                 "clips": [os.path.basename(it["path"]) for it in items],
+                 "total_s": round(total, 2)},
+                None, total, path, rms_val)
+        self.page.run_thread(self.reload_history)
+        first_prompt = (items[0].get("prompt") or "").strip()
+        if first_prompt:
+            # t5: title the mix after its first clip's prompt
+            self.page.run_thread(self._title_worker, cid, first_prompt)
+        msg = f"saved timeline ({total:.1f}s) → renders/"
+        if skipped:
+            msg += f" · {skipped} missing file(s) skipped"
+        self.toast(msg)
+        try:
+            subprocess.Popen(["open", "-R", path])
+        except Exception:
+            pass
+
+    def _tl_preview(self):
+        items = [it for it in self.timeline_items
+                 if it.get("path") and os.path.isfile(it["path"])]
+        if not items:
+            self.toast("timeline is empty — add clips first")
+            return
+        try:
+            combined = self._tl_combine(items)
+            path = os.path.join(config.CACHE_DIR, "timeline_preview.wav")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            audio_utils.save_wav(path, combined, config.SAMPLE_RATE)
+        except Exception as e:
+            self.toast(f"preview failed: {type(e).__name__}: {e}")
+            return
+        prev = getattr(self, "_tl_preview_proc", None)
+        if prev is not None and prev.poll() is not None:
+            pass
+        elif prev is not None:
+            try:
+                prev.kill()
+            except Exception:
+                pass
+        cmd = ["/usr/bin/afplay", path] if os.path.exists("/usr/bin/afplay") \
+            else ["ffplay", "-autoexit", "-nodisp", "-loglevel", "quiet", path]
+        try:
+            self._tl_preview_proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.toast(f"previewing {len(items)} clip(s), "
+                       f"{self._tl_total():.1f}s")
+        except Exception as e:
+            self.toast(f"preview failed: {e}")
+
+    # ---------- engine backend ----------
+    def switch_engine(self, event=None):
+        self._sync_engine()
+
+    def _sync_engine(self):
+        """Make the active backend match what the ENGINE knob shows.
+        Fired by the dropdown's on_select AND called from generate() as a
+        safety net — a job must never run on a stale backend."""
+        label = self.eng_dd.value or ENGINE_LABELS[0]
+        backend = ENGINE_LABEL_TO_ID.get(label, "sa3")
+        if backend != self._backend:
+            self._do_switch_engine(backend, label)
+
+    def _do_switch_engine(self, backend, label):
+        if self._busy:
+            self.stop_all()  # abort the in-flight job + clear WAIT…
+        self.engine.stop()
+        self._backend = backend
+        self.engine = engine_client.EngineClient(
+            device=os.environ.get("VRSFX_DEVICE", "mps"), backend=backend)
+        self.engine.set_sink(self.on_engine_event)
+        self.engine.start_worker()
+        self._apply_backend_knobs()
+        self.toast(f"engine: {label}")
+
+    def _apply_backend_knobs(self):
+        """STEPS/CFG options+defaults per backend — the semantics differ:
+        SA3 is adversarially post-trained (CFG locked 1.0, steps>8 useless),
+        MOSS is flow-matching (real guidance ~4.0, real steps 25–200)."""
+        if self._backend == "moss":
+            steps_default = str(config.MOSS_STEPS_DEFAULT)
+            steps_opts = list(config.MOSS_STEPS_OPTIONS)
+            cfg_default = f"{config.MOSS_CFG_DEFAULT:.1f}"
+            cfg_opts = list(config.MOSS_CFG_OPTIONS)
+        else:
+            steps_default = str(config.STEPS)
+            steps_opts = [steps_default] + [s for s in ("8", "16", "32")
+                                            if s != steps_default]
+            cfg_default = f"{config.CFG_SCALE:.1f}"
+            cfg_opts = [cfg_default]  # measured: cfg>1 clips post-trained SA3
+        if steps_default not in steps_opts:
+            steps_opts.insert(0, steps_default)
+        if cfg_default not in cfg_opts:
+            cfg_opts.insert(0, cfg_default)
+        try:
+            self.steps_dd.options = [ft.dropdown.Option(s) for s in steps_opts]
+            self.steps_dd.value = steps_default
+            self.cfg_dd.options = [ft.dropdown.Option(c) for c in cfg_opts]
+            self.cfg_dd.value = cfg_default
+            self.steps_dd.update()
+            self.cfg_dd.update()
+        except Exception:
+            import traceback
+            traceback.print_exc()  # knob-refresh failures must not be silent
 
     # ---------- generate ----------
     def read_settings(self):
@@ -536,6 +945,7 @@ class App:
         if self._busy:
             self.toast("already generating — STOP to abort")
             return
+        self._sync_engine()  # knob-selected engine wins, events or no events
         dur, steps, n, mode, seeds, cfg = self.read_settings()
         self._job = {"prompt": prompt, "dur": dur, "steps": steps,
                      "n": n, "seeds": seeds, "mode": mode, "cfg": cfg}
@@ -607,9 +1017,10 @@ class App:
                 durable = path
             job = self._job or {}
             seeds = job.get("seeds") or [None]
+            prompt = (job.get("prompt") or "")[:80]
             with self._db_lock:
-                history_store.add_clip(
-                    self.hist, (job.get("prompt") or "")[:80],
+                cid = history_store.add_clip(
+                    self.hist, prompt,
                     {"seed": seeds[0], "engine": config.ENGINE_NAME,
                      "mode": job.get("mode", config.MODE_DEFAULT),
                      "steps": job.get("steps"), "cfg": job.get("cfg")},
@@ -617,8 +1028,27 @@ class App:
                     job.get("dur") or 5.0,
                     durable, rms)
             self.page.run_thread(self.reload_history)
+            if prompt:
+                # t5: name the clip in the background; the row keeps its
+                # raw prompt until (unless) the title worker lands one
+                self.page.run_thread(self._title_worker, cid, prompt)
         except Exception:
             pass
+
+    def _title_worker(self, clip_id, prompt):
+        """t5, on a page thread: small oMLX model -> short clip title.
+        Best effort by design — any failure (server down, rambling
+        answer, timeout) leaves title NULL and History keeps the raw
+        prompt. Never touches the engine."""
+        try:
+            t = titles.title_for(prompt)
+            if not t:
+                return
+            with self._db_lock:
+                history_store.set_title(self.hist, clip_id, t)
+            self.reload_history()
+        except Exception:
+            traceback.print_exc()
 
     # ---------- keyboard (R10/§7.1 state machine) ----------
     def release_ring(self):
@@ -630,6 +1060,13 @@ class App:
     def on_key(self, e):
         if e.key == "F2":
             self.stop_all()
+            return
+        # shift_enter=True makes the FIELD submit on Enter (verified in
+        # installed lib, textfield.py:561); this handler also covers
+        # ⌘/Ctrl+Enter when focus is outside the field
+        if e.key in ("Enter", "NumpadEnter", "\r") and (
+                getattr(e, "meta", False) or getattr(e, "ctrl", False)):
+            self.generate()
             return
         if getattr(e, "meta", False) or getattr(e, "ctrl", False):
             keymap = {"1": 0, "2": 1, "3": 2, "4": 3,
