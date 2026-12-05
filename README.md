@@ -157,6 +157,18 @@ rate→44.1 kHz) and concatenates them in order into one wav under
 file. **PREVIEW** plays the same mix through the speakers without saving.
 Source clips are never modified.
 
+Since t6 the timeline is **multilane**: the model is `self.lanes` (a list of
+chip lists, lane 1 = the primary list that click-to-add and drag-drop target).
+Each lane is normalized and concatenated independently, then lanes are
+zero-padded to the longest and **summed** into one float32 stereo mix. If the
+sum peaks above 1.0 the whole mix is safety-scaled to 1.0 and the SAVE/PREVIEW
+toast says so (`mix peaked — scaled to 1.0`). The flat `timeline_items`
+attribute is kept as an alias for lane 1 so pre-t6 UI code keeps working.
+Lane ops: `_lane_add()` (cap 6, toast at cap), `_lane_remove(i)` (drops the
+lane + its chips; files stay on disk/history), `_tl_add(path, prompt, lane=0)`.
+SAVE history params gain `"lanes": k`; the `TIMELINE(n)` desc count stays the
+total chip count. The lane-row UI (+LANE / per-lane drop targets) lands in t7.
+
 ### Auto titles
 
 After every generation (and every timeline SAVE) a background thread asks a

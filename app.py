@@ -273,6 +273,8 @@ class ClipRow:
 
 
 class App:
+    MAX_LANES = 6   # t6: lane cap (toast at cap, never grows past this)
+
     def __init__(self, page):
         # NO window geometry/paint tweaks here. Every fixed-size window
         # attempt (1280x800, 1520x840, centered, opaque) produced a dead
@@ -291,7 +293,11 @@ class App:
         self._exporting = False
         self._backend = "sa3"
         self._del_all_armed = False
-        self.timeline_items = []   # [{path, prompt, dur}] — bottom chain
+        # t6: multilane timeline. self.lanes is the model; the flat
+        # timeline_items property is a backwards-compat alias for
+        # lanes[0] so the existing single-lane UI code keeps working.
+        self.lanes = [[]]                 # lane 1 = primary list
+        self._tl_toasts = []              # last toast() line (test hook)
         self._scale = 1.0
         # t2: generation token — bumped on STOP / engine switch / new job.
         # A stale in-flight generate_voice() result that no longer carries
@@ -884,6 +890,47 @@ class App:
             self.toast("file no longer on disk")
 
     # ---------- timeline ----------
+    @property
+    def timeline_items(self):
+        """Backwards-compat alias for the primary lane (t6). The UI code
+        written before multilane read/wrote self.timeline_items as one
+        flat list; lanes[0] IS that list now. The setter replaces the
+        primary lane wholesale (clear-style assignment)."""
+        return self.lanes[0]
+
+    @timeline_items.setter
+    def timeline_items(self, value):
+        self.lanes[0] = list(value)
+
+    def _lane_add(self):
+        """t6: add a new empty lane. Returns its index, or None at the
+        cap (toast at cap — the cap is honest, never silent)."""
+        if len(self.lanes) >= self.MAX_LANES:
+            self.toast(f"timeline lane cap ({self.MAX_LANES}) reached")
+            return None
+        self.lanes.append([])
+        self._render_timeline()
+        self.toast(f"lane {len(self.lanes)} added")
+        return len(self.lanes) - 1
+
+    def _lane_remove(self, i):
+        """t6: drop lane i + its chips from the timeline. The chips stay
+        on disk and in history (deleting a lane is NOT deleting files);
+        toast says how many went."""
+        if not (0 <= i < len(self.lanes)):
+            return False
+        if len(self.lanes) <= 1:
+            # never drop the last lane — clear it instead
+            n = len(self.lanes[0])
+            self.lanes[0] = []
+            self._render_timeline()
+            self.toast(f"primary lane cleared ({n} clip(s) removed)")
+            return True
+        dropped = len(self.lanes.pop(i))
+        self._render_timeline()
+        self.toast(f"lane removed ({dropped} clip(s) — files untouched)")
+        return True
+
     def _tl_on_drop(self, e):
         """DragTarget on_accept: flet 1.1.4 Draggable has no data field,
         so the payload rides on the source control (event.src._payload)."""
@@ -892,18 +939,25 @@ class App:
         if payload:
             self._tl_add(payload.get("path"), payload.get("prompt", ""))
 
-    def _tl_add(self, path, prompt):
+    def _tl_add(self, path, prompt, lane=0):
         if not path or not os.path.isfile(path):
             self.toast("clip file is gone — nothing to add")
             return
+        if not (0 <= lane < len(self.lanes)):
+            if lane is None or lane < 0:
+                lane = 0
+            else:
+                self.toast(f"lane {lane + 1} does not exist")
+                return
         try:
             _chans, dur = audio_utils.read_wav_channels(path)
         except Exception:
             dur = 0.0
-        self.timeline_items.append(
+        self.lanes[lane].append(
             {"path": path, "prompt": (prompt or "")[:40], "dur": dur})
         self._render_timeline()
-        self.toast(f"+ timeline: {len(self.timeline_items)} clip(s), "
+        n_lane = len(self.lanes[lane])
+        self.toast(f"+ timeline lane {lane + 1}: {n_lane} clip(s), "
                    f"{self._tl_total():.1f}s total")
 
     def _tl_remove(self, i):
@@ -924,7 +978,13 @@ class App:
         self._render_timeline()
 
     def _tl_total(self):
-        return sum(float(it.get("dur") or 0.0) for it in self.timeline_items)
+        """Total duration across ALL lanes (t6). Chips live in lanes now;
+        the primary-lane alias alone would under-count a multilane mix."""
+        return sum(float(it.get("dur") or 0.0)
+                   for lane in self.lanes for it in lane)
+
+    def _tl_chip_count(self):
+        return sum(len(lane) for lane in self.lanes)
 
     def _render_timeline(self):
         s = self._scale
@@ -968,7 +1028,7 @@ class App:
         try:
             self.tl_strip.content.controls = chips
             self.tl_total_lbl.value = (
-                f"{self._tl_total():.1f}s · {len(self.timeline_items)} "
+                f"{self._tl_total():.1f}s · {self._tl_chip_count()} "
                 "clip(s)")
             self.tl_strip.update()
             self.tl_total_lbl.update()
@@ -976,39 +1036,77 @@ class App:
             pass
 
     def _tl_combine(self, items):
-        """Normalize every clip to 44.1 kHz stereo float and concatenate
-        in chip order. MOSS renders 48 kHz mono; SA3 44.1 kHz stereo —
-        both land here without touching the source files."""
+        """Backwards-compat wrapper (t6): flat chip list -> one lane.
+        Kept for scripts/test_timeline_combine.py and any caller that
+        predates the lanes model. Delegates to _tl_combine_lanes."""
+        mix, _scaled = self._tl_combine_lanes([list(items)])
+        return mix
+
+    def _tl_combine_lanes(self, lanes):
+        """t6 multilane mix: per lane concatenate its clips with the
+        existing normalization (read_wav_channels + read_sample_rate +
+        resample_array to config.SAMPLE_RATE, mono->stereo dup, >2ch
+        truncate), pad every lane with zeros to the longest lane, SUM
+        the lanes (float32 (N,2)), safety-scale the WHOLE mix when the
+        peak exceeds 1.0.
+
+        Returns (mix, scaled): scaled=True means the peak was > 1.0 and
+        the entire mix was divided by that peak (caller toasts).
+        Lanes with zero readable clips are skipped honestly; if NO lane
+        yields anything, raise ValueError("no readable clips") exactly
+        like the old flat path."""
         target_sr = config.SAMPLE_RATE
-        chunks = []
-        for it in items:
-            chans, _dur = audio_utils.read_wav_channels(it["path"])
-            sr = audio_utils.read_sample_rate(it["path"])
-            chans = audio_utils.resample_array(chans, sr, target_sr)
-            if not chans:
-                continue
-            if len(chans) == 1:
-                chans = [chans[0], chans[0]]      # mono -> stereo
-            elif len(chans) > 2:
-                chans = chans[:2]
-            chunks.append(np.stack([np.asarray(c, dtype=np.float32)
-                                    for c in chans], axis=1))
-        if not chunks:
+        lane_arrays = []
+        for lane in lanes:
+            chunks = []
+            for it in lane:
+                chans, _dur = audio_utils.read_wav_channels(it["path"])
+                sr = audio_utils.read_sample_rate(it["path"])
+                chans = audio_utils.resample_array(chans, sr, target_sr)
+                if not chans:
+                    continue
+                if len(chans) == 1:
+                    chans = [chans[0], chans[0]]      # mono -> stereo
+                elif len(chans) > 2:
+                    chans = chans[:2]
+                chunks.append(np.stack([np.asarray(c, dtype=np.float32)
+                                        for c in chans], axis=1))
+            if not chunks:
+                continue                               # empty lane: skip
+            lane_arrays.append(np.concatenate(chunks, axis=0))
+        if not lane_arrays:
             raise ValueError("no readable clips in timeline")
-        return np.concatenate(chunks, axis=0)
+        n_max = max(a.shape[0] for a in lane_arrays)
+        mix = np.zeros((n_max, 2), dtype=np.float32)
+        for a in lane_arrays:
+            mix[:a.shape[0]] += a                      # zero-pad + sum
+        peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+        scaled = peak > 1.0
+        if scaled:
+            mix = (mix / np.float32(peak)).astype(np.float32)
+        return mix, scaled
 
     def _tl_save(self):
-        items = [it for it in self.timeline_items
-                 if it.get("path") and os.path.isfile(it["path"])]
-        skipped = len(self.timeline_items) - len(items)
-        if not items:
+        # t6: mix across ALL lanes. Missing files are filtered per lane so
+        # an empty lane is skipped honestly instead of poisoning the mix.
+        live_lanes = []
+        skipped = 0
+        total_chips = 0
+        for lane in self.lanes:
+            kept = [it for it in lane
+                    if it.get("path") and os.path.isfile(it["path"])]
+            skipped += len(lane) - len(kept)
+            total_chips += len(lane)
+            if kept:
+                live_lanes.append(kept)
+        if not live_lanes:
             self.toast("timeline is empty — add clips first")
             return
         dest_dir = os.path.join(config.PROJECTS_DIR, "renders")
         stamp = time.strftime("%Y%m%d_%H%M%S")
         path = os.path.join(dest_dir, f"timeline_{stamp}.wav")
         try:
-            combined = self._tl_combine(items)
+            combined, scaled = self._tl_combine_lanes(live_lanes)
             os.makedirs(dest_dir, exist_ok=True)
             audio_utils.save_wav(path, combined, config.SAMPLE_RATE)
         except Exception as e:
@@ -1016,20 +1114,26 @@ class App:
             return
         total = len(combined) / float(config.SAMPLE_RATE)
         rms_val = audio_utils.rms(combined)
-        desc = f"TIMELINE ({len(items)}): {items[0].get('prompt', '')[:48]}"
+        first_prompt = (live_lanes[0][0].get("prompt") or "").strip()
+        desc = f"TIMELINE ({total_chips}): {first_prompt[:48]}"
         with self._db_lock:
             cid = history_store.add_clip(
                 self.hist, desc,
                 {"engine": "timeline",
-                 "clips": [os.path.basename(it["path"]) for it in items],
+                 "lanes": len(live_lanes),
+                 "clips": [os.path.basename(it["path"])
+                           for lane in live_lanes for it in lane],
                  "total_s": round(total, 2)},
                 None, total, path, rms_val)
         self.page.run_thread(self.reload_history)
-        first_prompt = (items[0].get("prompt") or "").strip()
         if first_prompt:
             # t5: title the mix after its first clip's prompt
             self.page.run_thread(self._title_worker, cid, first_prompt)
         msg = f"saved timeline ({total:.1f}s) → renders/"
+        if len(live_lanes) > 1:
+            msg += f" · {len(live_lanes)} lanes"
+        if scaled:
+            msg += " · mix peaked — scaled to 1.0"
         if skipped:
             msg += f" · {skipped} missing file(s) skipped"
         self.toast(msg)
@@ -1039,13 +1143,19 @@ class App:
             pass
 
     def _tl_preview(self):
-        items = [it for it in self.timeline_items
-                 if it.get("path") and os.path.isfile(it["path"])]
-        if not items:
+        live_lanes = []
+        total_chips = 0
+        for lane in self.lanes:
+            kept = [it for it in lane
+                    if it.get("path") and os.path.isfile(it["path"])]
+            total_chips += len(lane)
+            if kept:
+                live_lanes.append(kept)
+        if not live_lanes:
             self.toast("timeline is empty — add clips first")
             return
         try:
-            combined = self._tl_combine(items)
+            combined, scaled = self._tl_combine_lanes(live_lanes)
             path = os.path.join(config.CACHE_DIR, "timeline_preview.wav")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             audio_utils.save_wav(path, combined, config.SAMPLE_RATE)
@@ -1066,8 +1176,11 @@ class App:
             self._tl_preview_proc = subprocess.Popen(
                 cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL)
-            self.toast(f"previewing {len(items)} clip(s), "
-                       f"{self._tl_total():.1f}s")
+            msg = (f"previewing {total_chips} clip(s), "
+                   f"{self._tl_total():.1f}s")
+            if scaled:
+                msg += " · mix peaked — scaled to 1.0"
+            self.toast(msg)
         except Exception as e:
             self.toast(f"preview failed: {e}")
 
@@ -1645,6 +1758,8 @@ class App:
 
     def toast(self, msg):
         print(f"[sfx] {msg}")
+        self._tl_toasts.append(msg)   # t6 test hook: last toast lines
+        del self._tl_toasts[:-10]
         try:
             self.status.value = msg
             self.status.update()

@@ -352,7 +352,9 @@ with measured facts tagged [VERIFIED].
 - **Output format:** 24 kHz mono PCM WAV, rms 0.0458–0.0569 (sane range for
   speech), duration matches text length (~3.9–4.0 s for test phrases).
 - **Timeline integration:** voice clip (24 kHz mono) + SA3 clip (44.1 kHz
-  stereo) → combined 44.1 kHz stereo render via `_tl_combine`. Measured:
+  stereo) → combined 44.1 kHz stereo render via `_tl_combine` (t6: now a thin
+  wrapper over `_tl_combine_lanes`, which sums zero-padded lanes with a
+  peak>1.0 safety scale). Measured:
   8.88 s total duration (3.88 s voice + 5.00 s SA3), rms 0.0385, 391,388
   samples. Combine time 2.1 ms. Render written to `.projects/renders/`.
 - **Engine switch cost:** switching to KOKORO stops the SFX engine host
@@ -383,6 +385,13 @@ All offline-safe test suites pass (no torch, no flet, no engine needed):
   instances, save/apply/delete flows, History delete-all leaves params intact.
 - `scripts/test_timeline_combine.py` — sample-rate read, resample, combine math,
   SAVE→history flow on temp DB, missing-file guards.
+- `scripts/test_multilane_combine.py` — t6 multilane core: 2-lane mix (24 kHz
+  mono + 44.1 kHz stereo, zero-pad + sum, t=0 exact sum, mono→stereo dup
+  proven via lane-2 isolation), safety scale (hot mix → peak ≤ 1.0 + scaled
+  flag; quiet mix untouched), empty-lane skip + all-empty ValueError,
+  `_tl_combine(flat)` backward-compat parity, lane ops (add/cap/remove/routing,
+  `timeline_items` property alias), SAVE flow (params `lanes==2`, duration ==
+  max lane len, desc count == total chips, scaled toast), PREVIEW flow.
 - `scripts/test_ui_regressions.py` — source-scan guards for flet 1.1.4
   landmines: tuple padding, silent `.on_change` no-ops, CanvasKit gray slabs,
   nonexistent `ft.border.*` functions.
