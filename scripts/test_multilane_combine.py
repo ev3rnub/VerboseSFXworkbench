@@ -238,28 +238,24 @@ def test_two_lane_mix(a, tmpdir):
         "tail must be lane 2 alone (lane 1 zero-padded)"
     print("  passthrough: 44.1k stereo lane unchanged in the tail region  ✓")
 
-    # t=0 sample equals the exact sum of both lanes at t=0.
-    # NOTE: linear resampling maps t_out[0]=0 -> t_in[0]=0 exactly, so
-    # the first resampled sample equals the first input sample; lane 2
-    # (already 44.1k) passes through unchanged.
+    # t=0 sample equals the EXACT sum of both lanes at t=0.
+    # resample_array maps t_out[0]=0 -> t_in[0]=0 exactly (np.interp's
+    # first knot), so the first resampled sample equals the first input
+    # sample; lane 2 (already 44.1k) passes through unchanged. The only
+    # rounding is float32 storage of the sum, so the tolerance is at the
+    # float32 epsilon level, not a hand-waved 0.02.
     v0 = float(np.asarray(ch_v[0], dtype=np.float32)[0])
     s0_l = float(np.asarray(ch_s[0], dtype=np.float32)[0])
     s0_r = float(np.asarray(ch_s[1], dtype=np.float32)[0])
-    # lane 1 is mono duplicated, so its contribution is v0 in both cols.
-    # (At t=0 the tone is nonzero, so the first resampled sample is NOT
-    # exactly v0 — linear interpolation maps t_out[0]=0 -> t_in[0]=0, but
-    # the resample_array helper uses np.interp which can introduce tiny
-    # float error. The t=0 sum check is approximate, not bitwise.)
     # lane 1 is mono duplicated, so its contribution is v0 in both cols
-    expect_l = v0 + s0_l
-    expect_r = v0 + s0_r
-    # t=0 is approximate (resample interpolation + float32 rounding)
-    assert abs(float(mix[0, 0]) - expect_l) < 0.02, \
-        f"t=0 L: {float(mix[0,0])} != ~{expect_l}"
-    assert abs(float(mix[0, 1]) - expect_r) < 0.02, \
-        f"t=0 R: {float(mix[0,1])} != ~{expect_r}"
-    print(f"  t=0 approximate sum: L {float(mix[0,0]):.6f} ~ {expect_l:.6f}, "
-          f"R {float(mix[0,1]):.6f} ~ {expect_r:.6f}  ✓")
+    expect_l = np.float32(v0 + s0_l)
+    expect_r = np.float32(v0 + s0_r)
+    assert abs(float(mix[0, 0]) - float(expect_l)) < 1e-6, \
+        f"t=0 L: {float(mix[0,0])} != {float(expect_l)}"
+    assert abs(float(mix[0, 1]) - float(expect_r)) < 1e-6, \
+        f"t=0 R: {float(mix[0,1])} != {float(expect_r)}"
+    print(f"  t=0 exact sum: L {float(mix[0,0]):.6f} == {float(expect_l):.6f}, "
+          f"R {float(mix[0,1]):.6f} == {float(expect_r):.6f}  ✓")
 
     # mono->stereo dup PROVEN via lane-2 isolation: subtracting lane 2
     # from the mix must leave a lane whose two channels are IDENTICAL
