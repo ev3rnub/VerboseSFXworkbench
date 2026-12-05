@@ -611,3 +611,79 @@ timeline's gold top-edge handle strip is the same color as the splitter
 (#C6A43C) and spans the page width, so `splitter_gold_x` must restrict its
 scan to the left 60 % of the row, and the timeline/prompt probes must
 sweep y bands around the MEASURED landmark (a seeded layout moves both).
+
+## 17. MUSIC engine — live E2E verification + cinematic recipes (m3, 2026-12-04)
+
+The dedicated `stabilityai/stable-audio-3-small-music` checkpoint (m2,
+commit b9a5c87) verified end-to-end through the REAL app path, plus the
+cinematic prompt-recipe pass. All numbers below measured on this machine
+(MacBook Pro M3 Max 128 GB) in this repo's `.venv` on 2026-12-04.
+
+**[VERIFIED] app-path E2E** — `scripts/verify_music_e2e.py` (exit 0;
+stub page + REAL EngineClient/engine_cli_music.py host, sandboxed
+.cache/.data/.projects + `VRSFX_UI_LAYOUT`):
+
+| step | measured |
+|---|---|
+| engine switch to MUSIC | knob sync OK, LEN options = 30/45/60/90/120 s, STEPS 8/25/50 (def 25), CFG 1.0/3.0 (def 1.0) |
+| 30 s generate (cold host) | wall **12.83 s**, clip rms **0.4960**, 30.000 s exact, 44.1 kHz stereo, not guarded |
+| history row | params `{engine: sa3-small-music, steps: 25, cfg: 1.0, mode: mode-a, seed: 630507}`; library copy written |
+| auto title | **'Epic Taiko March'** landed from oMLX :8000 (best-effort path works) |
+| warm repeat 15 s (2nd consecutive generate) | wall **4.18 s** vs first 15 s **4.58 s** — resident host, no reload (one host PID across both) |
+| timeline SAVE (2 lanes: 30 s trailer + 15 s scifi) | render **30.000 s**, 44.1 kHz stereo, rms **0.1870**, params `{engine: timeline, lanes: 2, clips: 2, total_s: 30.0}`; save wall 0.27 s; combiner reproduces the saved rms exactly (0.1870 vs 0.1870); `mix peaked — scaled to 1.0` toast fired (two hot clips summed) |
+| resample branch | music sr == 44.1 kHz == target → no-op resample for music clips; the 48 kHz→44.1 kHz branch proven explicitly with a synthetic MOSS-rate wav (88 200 samples out) |
+| STOP → cold reload | host PIDs → [] after STOP; next 15 s generate wall **12.13 s** (cold) vs 4.18 s (warm) — host kill/respawn shape intact |
+
+**[VERIFIED] UI oracle** — `scripts/ui_oracle_music.py` (exit 0):
+`VRSFX_BOOT_ENGINE=music` boots render the MUSIC mode — screenshot
+**42 315 bytes** > 30 KB, **boot-twice determinism** (two independent
+boots byte-identical, md5 `1ae61ee6…`), and the shot **differs from the
+SA3 default boot shot** (the t4 lesson rule: identical bytes across modes
+would mean the switch never rendered). Vision-confirmed: ENGINE knob
+reads `MUSIC · small-music (torch)`, LEN **45s**, STEPS **25**, CFG
+**1.0**, GENERATE + timeline band intact, no gray/broken regions.
+
+**[VERIFIED] load + timing + RSS** (m3 measurements, this task):
+
+| phase | wall | note |
+|---|---|---|
+| cold load (model+AE+conditioner, MPS f16) | 4–6 s inside the 12.8 s cold generate | m1 measured 4.2–5.6 s standalone |
+| generate 30 s × 1, steps 25, cfg 1.0 | ~3 s warm | m1: 1.1 s batch2 warm |
+| generate 15 s × 1, warm | ~1–2 s generate inside a 4.2 s wall | wall includes event round-trip + afplay kickoff |
+| resident host RSS after a 30 s job | **1 074–1 075 MB** (`ps` RSS of the still-resident `engine_cli_music.py`, measured twice: 1075.4 / 1074.4 MB) | NOTE: this is the host's resident set AFTER the job — NOT the m1 probe's 5.1 GB peak-RSS figure (that was the probe process's `ru_maxrss` including its own python + sweep overhead). Honest statement: the resident music host holds ~1.07 GB RSS warm; peak during load/generate was not re-measured in m3. [UNVERIFIED: peak RSS] |
+
+**[VERIFIED] cinematic quality pass** — `scripts/probe_music_recipes.py`
+(exit 0): three m1 prompt families @ 30 s, steps 25, cfg 1.0, N=4 mode-A
+batched, through the real EngineClient/CLI host. Per family: 4/4 clips,
+all finite, exact 30.000 s, 44.1 kHz stereo, none guarded, all four RMS
+values distinct (batched mode A draws N distinct noises). Wall per family
+(batched N=4 + save): trailer **17.84 s**, underscore **10.05 s**, scifi
+**9.30 s** (first family pays any residual warmup).
+
+Best clip per family (selection rule: highest rms with clip@0.999 < 0.5%
+— trailer-style prompts run hot by nature, so raw loudness alone would
+pick the most compressed take), copied to `.projects/library/cinematic/`
+(git-ignored data, survives a `.cache` wipe):
+
+| family | prompt | best wav | rms | peak | crest | clip@0.999 |
+|---|---|---|---|---|---|---|
+| trailer | `Epic orchestral trailer music, massive taiko drums, heroic brass fanfare, rising strings, cinematic percussion, 120 BPM` | `trailer_epic_taiko_brass_120bpm.wav` | 0.2951 | 1.0000 | 10.6 dB | 0.246 % |
+| underscore | `Dark ambient cinematic underscore, low strings, sparse piano, tension, slow build, film score` | `underscore_dark_ambient_tension.wav` | 0.1485 | 1.0000 | 16.6 dB | 0.001 % |
+| scifi | `Sci-fi cinematic hybrid score, pulsing analog synth, orchestral strings, vast space, 100 BPM` | `scifi_hybrid_synth_orchestral_100bpm.wav` | 0.2872 | 1.0000 | 10.8 dB | 0.170 % |
+
+Full per-variant stats: `.cache/music_recipes/recipe_stats.json` +
+`docs/cinematic_recipes.md`. Batched-N divergence confirmed again at
+N=4 (pairwise rms spreads 0.027 trailer / 0.025 underscore / 0.057 scifi
+within each family — distinct takes, never batch-copies).
+
+**[VERIFIED] offline status** — m1 §8 (probe offline child exit 0, twice)
+plus m2's engine_cli_music.py applying the same t5 local rewrite; the m3
+E2E ran with the engine children's forced `HF_HUB_OFFLINE=1` and never
+touched the hub. AE bundle: 244 `pretransform.*` keys inside the main
+ckpt (m1 §3) — the SAME-S standalone fallback never fired.
+
+**[UNVERIFIED]** peak RSS during load/generate (only the warm resident
+RSS of 1.07 GB was measured in m3); 90 s / 120 s generates (m1 verified
+up to 60 s exact-duration; the 120 s cap traces to
+sample_size/sample_rate, not a live generate here); cfg 3.0 through the
+app path (m1 measured it standalone: no clip pathology).

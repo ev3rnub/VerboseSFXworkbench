@@ -2,7 +2,8 @@
 
 A **Mac-local text-to-SFX workbench**. Type a prompt, press GENERATE, and a
 local [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3) engine
-renders short sound effects on Apple Silicon (MPS). Audition clips in-app, then
+renders short sound effects — or, with the **MUSIC** engine, 30–120 s cinematic
+music cues — on Apple Silicon (MPS). Audition clips in-app, then
 export DAW-ready files. No cloud, no subscription — the model runs on your Mac.
 
 > Mac-only by design (Apple-Silicon-first). Linux/Windows are deliberately out
@@ -22,13 +23,15 @@ app.py  ──►  engine_client.py  ──stdin (JSONL job)──►  engine_cl
                                                                   torch)
 ```
 
-Two engine hosts sit behind that same JSONL protocol: `engine_cli.py`
-(SA3 backend, torch/MPS) and `engine_cli_moss.py` (MOSS backend, MLX). A
-third ENGINE option — **KOKORO · voice (TTS)** — skips the JSONL protocol
-entirely: it talks HTTP to a separate Kokoro-82M server (launchd
-`dev.hermes.kokoro-tts`, port 8770) and synthesizes speech from plain text.
-While KOKORO is active the SFX engine host is stopped (freeing ~5 GB
-resident torch); switching back to SA3/MOSS restores everything.
+Three engine hosts sit behind that same JSONL protocol: `engine_cli.py`
+(SA3 backend, torch/MPS), `engine_cli_moss.py` (MOSS backend, MLX) and
+`engine_cli_music.py` (MUSIC backend, torch/MPS — the dedicated
+`stable-audio-3-small-music` checkpoint). A fourth ENGINE option —
+**KOKORO · voice (TTS)** — skips the JSONL protocol entirely: it talks
+HTTP to a separate Kokoro-82M server (launchd `dev.hermes.kokoro-tts`,
+port 8770) and synthesizes speech from plain text. While KOKORO is active
+the SFX engine host is stopped (freeing ~5 GB resident torch); switching
+back to SA3/MOSS/MUSIC restores everything.
 
 | File | Role |
 |------|------|
@@ -36,6 +39,7 @@ resident torch); switching back to SA3/MOSS restores everything.
 | `engine_client.py` | Spawns and drives the resident engine child (never imports torch) |
 | `engine_cli.py` | SA3 host — the **only** module that touches torch / `stable_audio_3`; one process, many jobs |
 | `engine_cli_moss.py` | MOSS host — `MOSS-SoundEffect v2.0` via `moss-sfx-mlx` (MLX/Metal, no torch) |
+| `engine_cli_music.py` | MUSIC host — `stable-audio-3-small-music` via torch/MPS (same JSONL protocol, 30–120 s cues) |
 | `voice_client.py` | Kokoro-82M HTTP client (stdlib only): health, voices, synthesize |
 | `audio_utils.py` | WAV read/write, RMS + peak meters, waveform envelopes, resample |
 | `config.py` | Paths, engine defaults, MOSS weights resolution, seed-key rule, Kokoro defaults |
@@ -44,19 +48,48 @@ resident torch); switching back to SA3/MOSS restores everything.
 
 ## Engines
 
-Three interchangeable backends, selected with the **ENGINE** knob:
+Four interchangeable backends, selected with the **ENGINE** knob:
 
-| | SA3 · small-sfx (torch) | MOSS · v2.0 (MLX) | KOKORO · voice (TTS) |
-|---|---|---|---|
-| Model | `stable-audio-3-small-sfx` (433M, adversarially post-trained) | `MOSS-SoundEffect-v2.0` (1.3B DiT, flow-matching) | `Kokoro-82M-bf16` (82M TTS, separate server) |
-| Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) | HTTP → `dev.hermes.kokoro-tts` (:8770) |
-| Input | SFX prompt (Freesound-caption recipe) | SFX prompt | plain speech text |
-| Output | 44.1 kHz stereo | 48 kHz mono | 24 kHz mono wav |
-| Knobs | LEN · STEPS · N · CFG · SEED-MODE · seed | same (real CFG/steps) | VOICE · SPEED · PRESET · TEXT |
-| CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 | n/a |
-| Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob | n/a |
-| Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A | none (TTS is deterministic per text+voice) |
-| Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile | ~0.2 s per short phrase (warm) |
+| | SA3 · small-sfx (torch) | MOSS · v2.0 (MLX) | MUSIC · small-music (torch) | KOKORO · voice (TTS) |
+|---|---|---|---|---|
+| Model | `stable-audio-3-small-sfx` (433M, adversarially post-trained) | `MOSS-SoundEffect-v2.0` (1.3B DiT, flow-matching) | `stable-audio-3-small-music` (433M, music-specialized) | `Kokoro-82M-bf16` (82M TTS, separate server) |
+| Runtime | torch / MPS | `moss-sfx-mlx` (MLX, Metal) | torch / MPS | HTTP → `dev.hermes.kokoro-tts` (:8770) |
+| Input | SFX prompt (Freesound-caption recipe) | SFX prompt | cinematic music prompt (genre + mood + BPM) | plain speech text |
+| Output | 44.1 kHz stereo | 48 kHz mono | 44.1 kHz stereo | 24 kHz mono wav |
+| Knobs | LEN · STEPS · N · CFG · SEED-MODE · seed | same (real CFG/steps) | LEN 30–120 s · STEPS 8/25/50 · CFG 1.0/3.0 · N · SEED-MODE · seed | VOICE · SPEED · PRESET · TEXT |
+| CFG | **locked 1.0** — measured: cfg>1 clips the post-trained ckpt | real guidance — 4.0 default, options 1.0–7.0 | 1.0 default; 3.0 optional (measured: no clip pathology on this ckpt) | n/a |
+| Steps | 8 (16/32 buy nothing post-trained) | 25–200, default 50 — steps are a real knob | 25 default (8/25/50 options; 50 runs hotter, not better) | n/a |
+| Seeds | batched draw: one seed → N distinct variants | deterministic per seed → variants always ladder (`seed + i·1000`), even in Mode A | batched draw: one seed → N distinct variants (mode A) | none (TTS is deterministic per text+voice) |
+| Speed | ~2–4 s per 5 s clip (warm) | slower per clip; the first call pays a one-time MLX compile | ~4 s per 15 s clip, ~11 s per 30 s clip (warm, incl. 4–6 s cold load) | ~0.2 s per short phrase (warm) |
+
+**MUSIC mode** is the cinematic-music engine (dedicated
+`stabilityai/stable-audio-3-small-music` checkpoint — NOT small-sfx with
+tweaked defaults). Selecting it swaps the knob stack: **LEN** becomes the
+music presets **30s / 45s / 60s / 90s / 120s** (default 45s, hard cap
+120s = the checkpoint's exact `sample_size / sample_rate`), **STEPS**
+becomes **8 / 25 / 50** (default 25 — the measured quality/speed knee),
+**CFG** becomes **1.0 / 3.0** (default 1.0; unlike the post-trained SFX
+checkpoint, cfg 3.0 does NOT clip this one — measured 0.154% vs 0.180%
+of samples at the clamp). The prompt hint/tooltip swap to music wording
+(genre + mood + BPM descriptors). Clips go through the same
+workbench/history/timeline machinery; history params record
+`{"engine": "sa3-small-music", …}` so music clips never masquerade as SFX.
+Measured wall times through the app's EngineClient path (m3, 2026-12-04):
+cold 30 s generate 12.8 s, warm 15 s repeat 4.2 s, post-STOP cold reload
+12.1 s. See `docs/cinematic_recipes.md` for prompt recipes and
+`docs/music_probe_findings.md` for the full probe.
+
+**MUSIC weights download:** the checkpoint lives in a **gated** HF repo
+(`stabilityai/stable-audio-3-small-music`, gated=auto) — you need an
+accepted license + a Hugging Face token with access. ~3.5 GB total
+(2270 MB main ckpt + 1183 MB bundled t5gemma conditioner). Download with
+`scripts/dl_music_weights.py` (token is read from
+`~/.cache/huggingface/token` in memory only — never written anywhere).
+`config.music_weights_dir()` then resolves it (order: `VRSFX_MUSIC_DIR`
+env override → walk the HF cache for a realpath-verified snapshot). The
+SAME-S autoencoder is bundled inside the main ckpt (244 `pretransform.*`
+keys) — no separate AE download. Once cached, the engine runs fully
+offline (forced `HF_HUB_OFFLINE=1`, proven in the m1 probe).
 
 **KOKORO mode** swaps the knob stack: LEN/STEPS/N/CFG/SEED rows hide, and
 **VOICE** (English-only: 28 American/British IDs — other server languages
@@ -121,16 +154,17 @@ first call); repeats stay warm. **STOP** kills the resident host so the next
 GENERATE reloads it cleanly.
 
 Env overrides: `VRSFX_KOKORO_URL` (voice server, default
-`http://127.0.0.1:8770`) and `VRSFX_BOOT_ENGINE=kokoro|sa3|moss` (boot
-straight into an engine — used by the headless UI oracle). The SFX-side
-overrides (`VRSFX_DEVICE`, `VRSFX_LOAD_TIMEOUT`, `VRSFX_OMLX_URL`,
-`VRSFX_TITLE_MODEL`, `VRSFX_MOSS_DIR`) are documented in their sections.
+`http://127.0.0.1:8770`) and `VRSFX_BOOT_ENGINE=kokoro|sa3|moss|music`
+(boot straight into an engine — used by the headless UI oracle). The
+SFX-side overrides (`VRSFX_DEVICE`, `VRSFX_LOAD_TIMEOUT`, `VRSFX_OMLX_URL`,
+`VRSFX_TITLE_MODEL`, `VRSFX_MOSS_DIR`, `VRSFX_MUSIC_DIR`) are documented
+in their sections.
 
 ## Using it
 
 1. Type a prompt — the field grows as you type (**Enter** generates,
    **Shift+Enter** adds a line break).
-2. Pick knobs: **ENGINE** (SA3, MOSS, or KOKORO), **LEN** (duration),
+2. Pick knobs: **ENGINE** (SA3, MOSS, MUSIC, or KOKORO), **LEN** (duration),
    **STEPS**, **N** (variants), **CFG**, **SEED-MODE**, and a **seed key**.
    STEPS/CFG options change meaning per engine — hover for the measured
    semantics. In KOKORO mode the knob stack swaps to **VOICE / SPEED /
@@ -374,6 +408,32 @@ normal runs).
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),
   oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
   sketch + open questions.
+- `docs/music_probe_findings.md` — the m1 MUSIC probe (2026-12-04):
+  weights state, model_config facts, AE bundle, load/generate timing
+  table, prompt-family stats, cfg + steps sweeps, offline proof, seed
+  mode, working recipes. Every number [VERIFIED] unless tagged.
+- `docs/cinematic_recipes.md` — the m3 cinematic prompt-recipe pass
+  (2026-12-04): three prompt families at 30 s, N=4 each through the real
+  CLI host, per-family rms/peak/crest/clip stats, the selected library
+  wavs, and the prompt-style lessons that actually hold for music.
+- `scripts/dl_music_weights.py` — gated-repo weights download
+  (`stabilityai/stable-audio-3-small-music`, ~3.5 GB) with realpath size
+  verification. Token read from `~/.cache/huggingface/token` in memory.
+- `scripts/probe_music.py` / `scripts/probe_clipstats.py` — the m1 probe
+  scripts (exit 0/1/2, self-spawning offline child).
+- `scripts/verify_music_e2e.py` — m3 LIVE E2E through the app's real
+  EngineClient path: 30 s generate (clip event, PLAY card, history row
+  with `engine=sa3-small-music`, auto-title), 2-lane timeline SAVE
+  render, warm-repeat timing, STOP→cold-reload shape. Sandboxed
+  .cache/.data/.projects + `VRSFX_UI_LAYOUT`; needs the real weights.
+- `scripts/ui_oracle_music.py` — m3 headless UI oracle:
+  `VRSFX_BOOT_ENGINE=music` boot, screenshot >30 KB, boot-twice
+  determinism, and the mode-diff check against the SA3 default shot
+  (identical bytes across modes = the switch never rendered).
+- `scripts/probe_music_recipes.py` — m3 cinematic quality pass: the
+  three prompt families at 30 s, N=4 each, through the real CLI host;
+  per-variant stats + best-clip selection into
+  `.projects/library/cinematic/`.
 
 ## AI Assistance
 
