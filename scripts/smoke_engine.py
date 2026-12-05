@@ -178,7 +178,7 @@ same_seed = torch.equal(a1, a2)
 # No bitwise-gate anywhere: on MPS RNG nondeterminism makes equality luck
 # (both ways); under CPU+fp32 it IS expected, so there `not same_seed` =
 # generator bug. No run has executed the CPU branch yet (wire-up, not fact).
-# V1 gate = RMS. See IDEA.md §12.0.
+# V1 gate = RMS.
 
 import torchaudio
 for i in range(4):

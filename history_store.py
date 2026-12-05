@@ -1,4 +1,4 @@
-"""history_store — SQLite project state (IDEA.md §6.3 + §12 gate shapes).
+"""history_store — SQLite project state.
 
 Two tables, one duty each:
   clips   — the history feed (D3: what you GENERATED, not the OS file system)

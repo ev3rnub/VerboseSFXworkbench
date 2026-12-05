@@ -2,7 +2,7 @@
 will copy, then one real generate through the full path (encode->diffuse->
 decode) at the V1 defaults (batch4, 5.0 s, steps 8, f16, MPS).
 
-Gate checks (all derived from IDEA.md §12/§11, not invented):
+Gate checks (all derived from the V1 gates, not invented):
  G1 full-stack model constructs + first generate succeeds (no permute hack)
  G2 shape (4,2,220500), f32, finite
  G3 per-prompt: batch-4 with DIFFERENT prompts -> cross-prompt check must

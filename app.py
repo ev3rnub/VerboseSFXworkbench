@@ -203,7 +203,7 @@ class ClipRow:
 
         # full waveform, sampled ONCE at load (display only; the saved
         # file is never touched): envelope per channel, two rows if
-        # stereo (IDEA.md §7.3: CH-Top / CH-Bot, never mixed to mono)
+        # stereo (CH-Top / CH-Bot, never mixed to mono)
         data, dur = None, 5.0
         envelope = []
         try:

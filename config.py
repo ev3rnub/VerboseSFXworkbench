@@ -1,6 +1,6 @@
 """VerboseSFX V1 config — knobs, paths, seed-key rule.
 
-Seed key rule (IDEA.md §12/§11, same bug shape as chad-news-dashboard):
+Seed key rule (same bug shape as chad-news-dashboard):
   key = sha256(f"{seed_str}|{engine}|{mode}|{variant}") -> int % 1_000_000
   Mode A (default): ONE seed per prompt (all its variants share it — the
   idea is the whole batch reproducing).
@@ -84,8 +84,8 @@ MOSS_CFG_OPTIONS = ("1.0", "2.0", "4.0", "7.0")
 
 # --- MUSIC backend (SA3 small-music dedicated checkpoint) ---
 # Separate from SA3 small-sfx: this is a music-specialized checkpoint,
-# not a renamed variant of small-sfx. Different defaults per m1 probe.
-# See docs/music_probe_findings.md for all [VERIFIED] measurements.
+# not a renamed variant of small-sfx. Different defaults per the m1
+# probe (2026-12-04, commit fa5b19c — all measurements [VERIFIED]).
 MUSIC_ENGINE_NAME = "sa3-small-music"
 MUSIC_WEIGHTS_DIR_ENV = "VRSFX_MUSIC_DIR"
 MUSIC_LENGTHS = ["30s", "45s", "60s", "90s", "120s"]  # presets from m1
@@ -154,7 +154,7 @@ SEED_SPACE = 1_000_000          # engine accepts any int; UI maps to this space
 
 
 def seed_for(key_seed: str, engine: str, mode: str, n_items: int) -> list:
-    """The one hash key (IDEA.md §11.5/§12.0). Mode A: one seed, all items
+    """The one hash key. Mode A: one seed, all items
     share it (the batch reproduces as a unit). Mode B: ladder start + i*1000,
     one seed per item/call, aligned to that prompt's ladder index."""
     base = hashlib.sha256(

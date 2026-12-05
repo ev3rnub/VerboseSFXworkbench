@@ -1,9 +1,9 @@
 """audio_utils — waveform rendering, RMS/peak meters, audio-save.
 
-V1 meters (IDEA.md §12 gate shapes): mean-RMS + peak per clip. The
+V1 meters: mean-RMS + peak per clip. The
 duplicate-RMS guard from the probe lives here too (history-save path).
 
-Waveform rule (IDEA.md §7.3 — D2): each clip gets TWO rows, CH-Top on
+Waveform rule (D2): each clip gets TWO rows, CH-Top on
 top and CH-Bot below. One stroke per channel — mono = one line + one
 meter; stereo = TWO rows under ONE shared width slider and ONE meter
 (the meter reads the SUM, not a mixed copy of the audio).
@@ -17,7 +17,7 @@ def read_wav_mono(path: str):
     """Read a wav as ONE mono track + duration (meter + waveform helper).
 
     Mono-summing is legal HERE and nowhere else: the two-row CH-Top/
-    CH-Bot rule (IDEA.md §7.3) protects the SAVED FILE from a lossy
+    CH-Bot rule protects the SAVED FILE from a lossy
     display path. This helper is display-only — the envelope fed to the
     canvas, and the rms guard reading it back — so summed mono loses
     nothing (two equal channels summed = one scaled by 2; rms ratios

@@ -9,8 +9,8 @@ engine_client.py drives all backends:
 
 Backend: stabilityai/stable-audio-3-small-music — the DEDICATED music
 checkpoint (NOT small-sfx with tweaked defaults; that approach was
-reverted 2026-12-04). Every default traces to
-docs/music_probe_findings.md (m1, 2026-12-04, commit fa5b19c):
+reverted 2026-12-04). Every default traces to the m1 probe
+(2026-12-04, commit fa5b19c):
   steps 25 default (8/25/50 = 0.5/1.2/2.2 s @30 s; 25 is the
   quality/speed knee), cfg 1.0 default (3.0 optional — this ckpt does
   NOT clip like small-sfx: 0.154% vs 0.180% of samples at the clamp),
@@ -108,7 +108,7 @@ def load_model(dev):
     if "model_config.json" not in files or "model.safetensors" not in files:
         raise FileNotFoundError(
             "small-music weights missing from HF cache — run "
-            "scripts/dl_music_weights.py first (see docs/music_probe_findings.md)")
+            "scripts/dl_music_weights.py first")
     # 0-byte .link pointers are not weights; the real ckpt is ~2.2 GB
     # (m1: 2,270,384,940 B). The t5gemma component is ~1.2 GB.
     if files["model.safetensors"][1] < 2_000_000_000:

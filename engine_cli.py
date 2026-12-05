@@ -57,7 +57,8 @@ def load_model(dev):
                 found[want] = os.path.join(root, want)
     if len(found) < 2:
         raise FileNotFoundError(
-            "small-sfx ckpt missing from HF cache — see IDEA.md §3")
+            "small-sfx ckpt missing from HF cache "
+            "(stabilityai/stable-audio-3-small-sfx)")
     with open(found["model_config.json"]) as f:
         cfg = json.load(f)
     # Offline hardening (2026-12-04): the conditioner config carries the

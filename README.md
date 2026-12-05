@@ -76,8 +76,10 @@ workbench/history/timeline machinery; history params record
 `{"engine": "sa3-small-music", …}` so music clips never masquerade as SFX.
 Measured wall times through the app's EngineClient path (m3, 2026-12-04):
 cold 30 s generate 12.8 s, warm 15 s repeat 4.2 s, post-STOP cold reload
-12.1 s. See `docs/cinematic_recipes.md` for prompt recipes and
-`docs/music_probe_findings.md` for the full probe.
+12.1 s. Prompt recipes that measured well: caption-style genre + mood +
+instrument + BPM descriptors (e.g. "Epic orchestral trailer music, massive
+taiko drums, heroic brass fanfare, rising strings, cinematic percussion,
+120 BPM"); the SFX `TrackType: SFX` tag does NOT carry over to music.
 
 **MUSIC weights download:** the checkpoint lives in a **gated** HF repo
 (`stabilityai/stable-audio-3-small-music`, gated=auto) — you need an
@@ -185,7 +187,7 @@ wipes all rows — two clicks: the first arms it (red, 4 s fuse). Rows show a
 model-generated title when one exists (see *Auto titles*); hover for the
 full prompt. PLAY on a history row stops whatever the workbench is
 playing first, and a library wav is never overwritten by a re-roll —
-a colliding name parks the new take as `name~1.wav` (see IDEA.md §18).
+a colliding name parks the new take as `name~1.wav`.
 
 ### Timeline (chaining clips)
 
@@ -222,7 +224,7 @@ a taller card measurably clipped the SEED row in the 1280×800 oracle shot)
 but t9 made it user-resizable: an 8 px handle strip on the card's top edge
 drags the height (52 px .. page−300 px, double-click resets to 150).
 Chip ◀ ▶ / ✕ act within their own lane only; cross-lane moves are a parking
-lot (together with per-lane offset and per-lane gain — see IDEA.md §15).
+lot (together with per-lane offset and per-lane gain).
 Tests: `scripts/test_timeline_ui.py` (stub-page harness, 6 groups).
 Verified live end-to-end by `scripts/verify_multilane.py` (real Kokoro
 voice clip + SFX wav through `_lane_add`/`_tl_add`/`_tl_save` on a sandboxed
@@ -326,11 +328,8 @@ normal runs).
   renders/       timeline SAVE mixes
 ```
 
-## Docs
+## Scripts & tools
 
-- `IDEA.md` — the spec of record (engine facts, design decisions, evidence
-  tags `[VERIFIED]` / `[UNVERIFIED]`).
-- `FACTS_AUDIT.md` — audit of measured engine behaviour.
 - `scripts/smoke_engine.py` — engine probe: load, generate, duration/shape,
   duplicate-RMS, and timing checks. Run it to re-verify the engine on a new
   machine.
@@ -406,18 +405,6 @@ normal runs).
   oracle run ever writes the real `.data/ui_layout.json`. All three handles
   must grow, the baseline + persist passes must match, and the server must
   survive.
-- `docs/voice-research.md` — local voice-model research (2026-12-04):
-  Kokoro-82M already serving on :8770 (54 voices, measured latencies),
-  oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
-  sketch + open questions.
-- `docs/music_probe_findings.md` — the m1 MUSIC probe (2026-12-04):
-  weights state, model_config facts, AE bundle, load/generate timing
-  table, prompt-family stats, cfg + steps sweeps, offline proof, seed
-  mode, working recipes. Every number [VERIFIED] unless tagged.
-- `docs/cinematic_recipes.md` — the m3 cinematic prompt-recipe pass
-  (2026-12-04): three prompt families at 30 s, N=4 each through the real
-  CLI host, per-family rms/peak/crest/clip stats, the selected library
-  wavs, and the prompt-style lessons that actually hold for music.
 - `scripts/dl_music_weights.py` — gated-repo weights download
   (`stabilityai/stable-audio-3-small-music`, ~3.5 GB) with realpath size
   verification. Token read from `~/.cache/huggingface/token` in memory.
