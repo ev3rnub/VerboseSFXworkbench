@@ -123,6 +123,27 @@ VOICE_FALLBACK = [
     "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
 ]
 SPEED_LABELS = [f"{s:g}x" for s in config.SPEED_OPTIONS]
+# ---------- t9: drag-resize constants ----------
+# Timeline card: fixed 150 at boot, user-resizable via the top-edge
+# handle (probe-verified pan semantics: pull UP = grow, dy < 0).
+TL_MIN_H = 52
+TL_DEFAULT_H = 150
+# Prompt text box: min2/max6 at boot, drag handle BELOW the field grows
+# it (drag DOWN = more lines). One text line ~= 24 * scale px.
+PROMPT_MIN_LINES = 2
+PROMPT_MAX_LINES = 30
+PROMPT_LINE_PX = 24
+# INPUT panel width: boot = clamp(2/7 of page width) — the old fixed
+# expand=2 proportion of a 1280px band — then drag-resizable on the
+# INPUT|WORKBENCH border. Clamps keep the WORKBENCH/CONTEXT columns
+# usable; apply_scale re-clamps when the window shrinks.
+LEFT_MIN_W = 280
+LEFT_MAX_W = 720
+LEFT_MAX_RATIO = 0.55      # apply_scale: left <= 55% of page width
+HANDLE_H = 8               # horizontal (timeline / prompt) handles
+HANDLE_W = 6               # vertical (INPUT width) splitter
+HANDLE_BG = "#C6A43C"      # ACCENT tint — visible but not loud
+HANDLE_HOVER_BG = "#E8D18A"  # reserved for the hover-tint polish hook
 # prompt defaults swap per engine — SFX recipe vs speech text (t2)
 SFX_HINT = "type a prompt · Enter generates · Shift+Enter new line"
 VOICE_HINT = "type speech text · Enter generates · Shift+Enter new line"
@@ -318,7 +339,8 @@ class App:
         self.prompt = ft.TextField(
             value="metallic clang, reverb tail",
             hint_text="type a prompt · Enter generates · Shift+Enter new line",
-            multiline=True, min_lines=2, max_lines=6, shift_enter=True,
+            multiline=True, min_lines=PROMPT_MIN_LINES, max_lines=6,
+            shift_enter=True,
             tooltip="SFX recipe (measured): 'TrackType: SFX' + core source + "
                     "action + mic/production detail, Freesound-caption style; "
                     "match duration to the sound — see README",
@@ -525,6 +547,15 @@ class App:
         self.status = ft.Text("engine: warming up…", size=10, color=MUT,
                               font_family=MONO)
 
+        # ---------- t9: prompt-box resize handle (BELOW the field) ----------
+        self._pr_start_lines = PROMPT_MIN_LINES
+        self._pr_start_y = None
+        self.prompt_resize_handle = self._resize_handle(
+            horizontal=True,
+            on_start=self._pr_pan_start,
+            on_update=self._pr_pan_update,
+            tooltip="drag to resize the prompt box (2-30 lines)")
+
         # ---------- results (center) ----------
         self.lane_list = ft.Column(
             controls=[self.empty_lane()],
@@ -539,6 +570,15 @@ class App:
 
         # expand=True columns — a 1484px fixed band overflows a default
         # macOS window and Flet 1.1.4 paints a blank grey surface.
+        # t9: the left panel gets a FIXED width (2/7 of the boot page,
+        # clamped) instead of expand=2, so the INPUT|WORKBENCH border
+        # carries a drag splitter; mid/right keep expand and absorb the
+        # remainder (fixed + expand children coexist in a flet Row).
+        self._lw_start_w = None
+        self._lw_start_x = None
+        boot_w = getattr(page, "width", None) or DESIGN_W
+        self._left_w = int(max(LEFT_MIN_W, min(LEFT_MAX_W,
+                                               round(boot_w * 2.0 / 7.0))))
         self.left = ft.Container(
             content=ft.Column(
                 controls=[
@@ -548,6 +588,7 @@ class App:
                         ft.Text("(this machine)", size=9, color=MUT,
                                 font_family=MONO)], spacing=8),
                     self.prompt,
+                    self.prompt_resize_handle,
                     ft.Row([self.gen_btn, self.stop_btn, self.export_btn,
                             self.reveal_btn], spacing=8, wrap=True),
                     ft.Divider(color=BORDER, height=1),
@@ -558,8 +599,17 @@ class App:
                     self.status,
                 ],
                 spacing=12, expand=True, scroll=ft.ScrollMode.AUTO),
-            expand=2, bgcolor=PANEL, padding=16,
+            width=self._left_w, bgcolor=PANEL, padding=16,
             border=ft.Border(right=ft.BorderSide(1, BORDER)))
+
+        # t9: vertical splitter between INPUT and WORKBENCH — drag
+        # right/left to resize the left panel (fixed-width left + expand
+        # mid/right = the remainder always fills the band).
+        self.width_splitter = self._resize_handle(
+            horizontal=False,
+            on_start=self._lw_pan_start,
+            on_update=self._lw_pan_update,
+            tooltip="drag to resize the INPUT panel")
 
         self.mid = ft.Container(
             content=ft.Column(
@@ -602,7 +652,8 @@ class App:
             expand=2, padding=14, bgcolor=PANEL,
             border=ft.Border(left=ft.BorderSide(1, BORDER)))
 
-        band = ft.Row(controls=[self.left, self.mid, self.right],
+        band = ft.Row(controls=[self.left, self.width_splitter,
+                                self.mid, self.right],
                       expand=True, spacing=0,
                       alignment=ft.MainAxisAlignment.START,
                       vertical_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -640,11 +691,25 @@ class App:
             width=70, height=30, style=BTN_STYLE,
             on_click=lambda e: self._tl_clear(),
             tooltip="Remove every clip from the timeline")
+        # t9: the card's top-edge resize handle is created BEFORE the
+        # card (first child of its Column; the card clamp includes it).
+        self._tl_start_h = float(TL_DEFAULT_H)
+        self._tl_start_y = None
+        self.timeline_resize_handle = self._resize_handle(
+            horizontal=True,
+            on_start=self._tl_pan_start,
+            on_update=self._tl_pan_update,
+            on_double_tap=self._tl_resize_reset,
+            tooltip="drag up/down to resize · double-click to reset")
         self.timeline_card = ft.Container(
-            height=150, bgcolor=PANEL,
+            height=TL_DEFAULT_H, bgcolor=PANEL,
             padding=ft.Padding.symmetric(vertical=10, horizontal=12),
             border=ft.Border(top=ft.BorderSide(1, BORDER)),
             content=ft.Column(spacing=6, controls=[
+                # t9: top-edge resize handle — first child of the card's
+                # Column so the card-height clamp INCLUDES the handle;
+                # pan up = grow, double-tap resets to 150.
+                self.timeline_resize_handle,
                 ft.Row([
                     ft.Text("TIMELINE", size=10,
                             weight=ft.FontWeight.BOLD, color=TXT,
@@ -688,6 +753,155 @@ class App:
                 traceback.print_exc()
 
     # ---------- helpers ----------
+    def _resize_handle(self, horizontal, on_start, on_update,
+                       on_double_tap=None, tooltip=None):
+        """One drag-resize handle (t9, probe-verified pattern).
+
+        horizontal=True  -> a HANDLE_H-tall strip that resizes HEIGHT
+                            (timeline card top edge, prompt box bottom);
+        horizontal=False -> a HANDLE_W-wide strip that resizes WIDTH
+                            (INPUT|WORKBENCH splitter).
+
+        The GestureDetector wraps an inner Container so the hit area is
+        the whole strip; pan deltas come from e.global_position (exact
+        CSS px on FLET_APP_WEB — probe 2026-12-04). Callers pass the
+        pan_start/pan_update callables (they capture their own start
+        state); every handler is try/except-guarded so a detached
+        control's RuntimeError never propagates into the gesture."""
+        w = None if horizontal else HANDLE_W
+        h = HANDLE_H if horizontal else None
+
+        def _hover(e):
+            # optional polish hook — the hover-tint semantics were not
+            # probe-verified; keep the guard so a future tint experiment
+            # cannot crash a gesture. No visual change for now.
+            pass
+
+        def _start(e):
+            try:
+                on_start(e)
+            except Exception:
+                pass
+
+        def _update(e):
+            try:
+                on_update(e)
+            except Exception:
+                pass
+
+        def _end(e):
+            pass
+
+        def _double_tap(e):
+            if on_double_tap is None:
+                return
+            try:
+                on_double_tap(e)
+            except Exception:
+                pass
+
+        inner = ft.Container(width=w, height=h, bgcolor=HANDLE_BG,
+                             border_radius=2)
+        gd = ft.GestureDetector(
+            content=inner,
+            on_pan_start=_start,
+            on_pan_update=_update,
+            on_pan_end=_end,
+            on_double_tap=_double_tap,
+            on_hover=_hover,
+            mouse_cursor=(ft.MouseCursor.RESIZE_DOWN if horizontal
+                          else ft.MouseCursor.RESIZE_LEFT_RIGHT),
+            tooltip=tooltip)
+        strip = ft.Container(content=gd, width=w, height=h)
+        strip._inner = inner          # hover tint target (test hook)
+        strip._gd = gd                # gesture surface (test hook)
+        return strip
+
+    def _tl_tl_max_h(self):
+        """Timeline card max height: never past the window minus room
+        for the band + margins (>= 240 on tiny windows)."""
+        page_h = getattr(self.page, "height", None) or DESIGN_H
+        return max(240.0, float(page_h) - 300.0)
+
+    # --- timeline card height (top-edge handle; pull UP = grow) ---
+    def _tl_pan_start(self, e):
+        self._tl_start_h = float(self.timeline_card.height
+                                 or TL_DEFAULT_H)
+        gp = getattr(e, "global_position", None)
+        self._tl_start_y = getattr(gp, "y", None) if gp is not None else None
+
+    def _tl_pan_update(self, e):
+        gp = getattr(e, "global_position", None)
+        gy = getattr(gp, "y", None) if gp is not None else None
+        if self._tl_start_y is None or gy is None:
+            return
+        dy = gy - self._tl_start_y          # pull up -> dy < 0 -> grow
+        new_h = max(TL_MIN_H, min(self._tl_tl_max_h(),
+                                  self._tl_start_h - dy))
+        if abs(new_h - float(self.timeline_card.height or 0)) >= 2:
+            self.timeline_card.height = new_h
+            try:
+                self.timeline_card.update()
+            except Exception:
+                pass                          # detached control: swallow
+
+    def _tl_resize_reset(self, e=None):
+        """Double-click the handle: back to the 150px default."""
+        self.timeline_card.height = TL_DEFAULT_H
+        try:
+            self.timeline_card.update()
+        except Exception:
+            pass
+
+    # --- prompt box height (handle below the field; drag DOWN grows) ---
+    def _pr_pan_start(self, e):
+        try:
+            self._pr_start_lines = int(self.prompt.max_lines
+                                       or PROMPT_MIN_LINES)
+        except (TypeError, ValueError):
+            self._pr_start_lines = PROMPT_MIN_LINES
+        gp = getattr(e, "global_position", None)
+        self._pr_start_y = getattr(gp, "y", None) if gp is not None else None
+
+    def _pr_pan_update(self, e):
+        gp = getattr(e, "global_position", None)
+        gy = getattr(gp, "y", None) if gp is not None else None
+        if self._pr_start_y is None or gy is None:
+            return
+        dy = gy - self._pr_start_y            # drag DOWN -> dy > 0 -> grow
+        scale = float(self._scale or 1.0)
+        lines = self._pr_start_lines + int(round(dy / (PROMPT_LINE_PX * scale)))
+        lines = max(PROMPT_MIN_LINES, min(PROMPT_MAX_LINES, lines))
+        if lines != (self.prompt.max_lines or 0):
+            # fixed-height textarea semantics: content scrolls beyond
+            self.prompt.min_lines = lines
+            self.prompt.max_lines = lines
+            try:
+                self.prompt.update()
+            except Exception:
+                pass
+
+    # --- INPUT panel width (INPUT|WORKBENCH splitter; drag right grows) ---
+    def _lw_pan_start(self, e):
+        self._lw_start_w = float(self.left.width or self._left_w)
+        gp = getattr(e, "global_position", None)
+        self._lw_start_x = getattr(gp, "x", None) if gp is not None else None
+
+    def _lw_pan_update(self, e):
+        gp = getattr(e, "global_position", None)
+        gx = getattr(gp, "x", None) if gp is not None else None
+        if self._lw_start_x is None or gx is None:
+            return
+        dx = gx - self._lw_start_x            # drag right -> dx > 0 -> wider
+        new_w = max(LEFT_MIN_W, min(LEFT_MAX_W, self._lw_start_w + dx))
+        if abs(new_w - float(self.left.width or 0)) >= 2:
+            self._left_w = new_w
+            self.left.width = new_w
+            try:
+                self.left.update()
+            except Exception:
+                pass
+
     def empty_lane(self):
         return ft.Container(
             content=ft.Column(
@@ -709,6 +923,16 @@ class App:
         if abs(s - self._scale) < 0.02 and e is not None:
             return
         self._scale = s
+        # t9: when the window shrinks, keep the left panel within 55% of
+        # the page width so WORKBENCH/CONTEXT never collapse. The fixed
+        # boot width is otherwise preserved across resizes.
+        try:
+            page_w = float(w)
+            cap = page_w * LEFT_MAX_RATIO
+            if self.left.width and self.left.width > cap:
+                self.left.width = int(max(LEFT_MIN_W, min(LEFT_MAX_W, cap)))
+        except (TypeError, ValueError):
+            pass
         try:
             self.prompt.text_size = 13 * s
             self.prompt.text_style = ft.TextStyle(font_family=MONO, size=13 * s)

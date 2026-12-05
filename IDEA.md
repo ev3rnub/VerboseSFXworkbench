@@ -501,3 +501,59 @@ should differ, e.g. via `VRSFX_BOOT_ENGINE`).
 
 **Parking lot (unchanged from t6/t7):** cross-lane chip moves, per-lane
 offset, per-lane gain. No new flet landmines hit in t8 (no app.py changes).
+
+## 16. Drag-resize handles (t9, 2026-12-04)
+
+Three pointer-only drag handles (GestureDetector pan, probe-verified on
+FLET_APP_WEB — `pan_probe.py` harness, CDP mouse drags):
+
+1. **Timeline card height** — 8 px full-width strip at the TOP of
+   `timeline_card` (first child of its Column, so the card-height clamp
+   includes it). Pan up = grow: `height = clamp(start_h - dy, 52,
+   max(240, page.height - 300))`, applied when |Δ| ≥ 2 px. Double-tap
+   resets to 150. Cursor RESIZE_DOWN.
+2. **Prompt box height** — 8 px strip directly below the prompt TextField
+   (between it and the GENERATE/STOP row). Drag DOWN grows: `lines =
+   clamp(start_lines + round(dy / (24·scale)), 2, 30)`; applies
+   `min_lines = max_lines = lines` (fixed-height textarea semantics,
+   content scrolls beyond). Boot state untouched (min 2 / max 6 until the
+   first drag). Cursor RESIZE_DOWN.
+3. **INPUT panel width** — 6 px vertical splitter between `left` and
+   `mid` in the band Row. Boot width = `clamp(round(page.width·2/7),
+   280, 720)` (the old expand=2 proportion, identical look at 1280 px =
+   366 px); `left.expand = None` + fixed width, mid/right keep expand
+   3/2 and absorb the remainder (fixed + expand children coexist in a
+   flet Row). Pan right = wider, clamped [280, 720]. `apply_scale`
+   re-clamps left to ≤ 55% of page.width when the window shrinks. Cursor
+   RESIZE_LEFT_RIGHT.
+
+**[VERIFIED] stub tests** — `scripts/test_resize_ui.py` (4 groups, all
+pass): timeline dy=-100 → 250, clamps 52 / page−300, double-tap → 150;
+prompt dy=+48 @ scale 1 → +2 lines, min follows, clamps [2,30], scale 2
+→ dy=+96 = +2 lines; splitter dx=+100 → +100 px, clamps [280,720], boot
+width = clamp(2/7) at 3 page sizes, apply_scale re-clamp at 1200 px →
+660; all three handlers survive `update()` raising RuntimeError.
+`test_ui_regressions.py` passes UNCHANGED (no tuple paddings, no
+on_change, no canvas, no ft.border.*).
+
+**[VERIFIED] live oracle** — `scripts/ui_oracle_resize.py`: each handle
+draged on its OWN fresh boot via CDP mouse events, rendered landmark
+measured from the screenshot pixels: timeline top border 563→463
+(**+100 px**), prompt field bottom border 99→252 (**+153 px**, the drag
+focuses the field → gold focus ring, detector accepts both border
+colors), splitter gold x 366→466 (**+100 px**); server alive + http OK
+after all three. Vision-confirmed: the prompt field renders ~210 px tall
+after the drag (min_lines 6→11 live).
+
+**Landmines hit while verifying (all in the ORACLE, not the app):**
+- A CDP drag over the prompt field fires its tooltip (a light-gray band
+  that overlays the field) and FUSES it (gold focus ring replaces the
+  gray border) — the measurement must park the mouse before the shot and
+  accept both border colors.
+- Handle hit areas are the full strip (8 px) but the first mouseMoved
+  after mousePressed is what carries the pan_start position; dragging
+  from a position a few px outside the strip still works (flet's
+  gesture recognizer has slack), so the oracle sweeps a small band.
+- One handle's drag must never share a boot with another's measurement
+  (the timeline drag's state change confused the prompt probe) — each
+  handle gets a fresh app+chrome process pair.

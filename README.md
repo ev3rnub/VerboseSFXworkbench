@@ -181,8 +181,10 @@ has a small header (`LANE n · k clips · Xs`) with an ✕ that drops that lane
 instead of removed), and a horizontally scrolling chip strip that is its own
 `DragTarget` (group `sfx-clip`) — a drop lands in **that** lane. The header
 gains a **+ LANE** button; click-to-add from history still lands in lane 1.
-The card keeps its fixed 150 px height (the lane column scrolls inside it —
-a taller card measurably clipped the SEED row in the 1280×800 oracle shot).
+The card boots at a fixed 150 px height (the lane column scrolls inside it —
+a taller card measurably clipped the SEED row in the 1280×800 oracle shot)
+but t9 made it user-resizable: an 8 px handle strip on the card's top edge
+drags the height (52 px .. page−300 px, double-click resets to 150).
 Chip ◀ ▶ / ✕ act within their own lane only; cross-lane moves are a parking
 lot (together with per-lane offset and per-lane gain — see IDEA.md §15).
 Tests: `scripts/test_timeline_ui.py` (stub-page harness, 6 groups).
@@ -307,6 +309,17 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
   verifies KOKORO-mode UI renders (not gray/blank box) by checking PNG size
   (>30 KB = structured render). Per the sfx-verbose-sfx skill's
   windowless-UI-test pattern.
+- `scripts/test_resize_ui.py` — t9 headless test for the three drag-resize
+  handles (stub-page harness): timeline card height (pan up = grow, clamps
+  52..page-300, double-tap resets to 150), prompt box height (drag down =
+  more lines, 24px·scale per line, clamps 2..30, min_lines follows), INPUT
+  panel width splitter (boot = clamp(2/7 of page width), clamps 280..720,
+  apply_scale re-clamps to ≤55% of page width), and exception safety
+  (update() raising must not propagate out of a pan handler).
+- `scripts/ui_oracle_resize.py` — t9 LIVE oracle: boots the real app
+  headless, CDP mouse-drags each handle on its OWN fresh boot, and measures
+  the rendered landmark (timeline top border, prompt field bottom border,
+  splitter gold x). All three must grow and the server must survive.
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),
   oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration
