@@ -101,6 +101,16 @@ class EngineClient:
                 pass
             env = dict(os.environ)
             env["TORCH_ALLOW_F16_REDUCTION"] = "0"
+            # Offline hardening (2026-12-04): both engines run 100% local
+            # — SA3 conditions from the local snapshot dir (engine_cli
+            # rewrites the t5gemma config) and MOSS loads from the oMLX
+            # weights dir. Force the hub OFF so a cold load can never
+            # phone huggingface.co (probed: offline SA3 load+generate OK,
+            # offline MOSS load OK; zero endpoints). Escape hatch:
+            # VRSFX_HUB_ONLINE=1 re-enables hub traffic for debugging.
+            if os.environ.get("VRSFX_HUB_ONLINE") != "1":
+                env["HF_HUB_OFFLINE"] = "1"
+                env["TRANSFORMERS_OFFLINE"] = "1"
             if self._log_f is not None:
                 try:
                     self._log_f.close()

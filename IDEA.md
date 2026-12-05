@@ -60,7 +60,12 @@ similar. **Iteration speed is the product** (prompt → listen → nudge → exp
     autoencoder: `pretransform*` keys carry the AE tensors; the
     `diffusion.*` keys carry the sampler) + `model_config.json` (names the
     `t5gemma` conditioner via `load_from`, so **online mode also needs**
-    the `t5gemma-b-b-ul2/` snapshot files present — they are) + the
+    the `t5gemma-b-b-ul2/` snapshot files present — they are — and as of
+    2026-12-04 those local files are exactly what the OFFLINE path loads
+    from (`engine_cli.py` rewrites `repo_id`/`subfolder` → local
+    `model_path`; measured: offline load 7.3 s + 1 s generate, zero
+    network endpoints, clip bit-identical to the online run at the same
+    seed) + the
     `t5gemma-b-b-ul2/` subfolder itself. **No separate SAME-S download is
     needed** (the standalone repo's 433 MB ckpt is redundant; the probe's
     auto-skip proved it).
@@ -277,6 +282,17 @@ generated/  history.db  # gitignored
   `added_tokens.json` fetch + the conditioner's online `load_from` need
   network; offline mode also 404s); stale `transformers 4.56` breaks the
   `T5GemmaTokenizerModel` import.
+  **SUPERSEDED 2026-12-04 [VERIFIED]:** the offline prohibition applied to
+  HUB-ID resolution (the repo genuinely lacks `added_tokens.json`, and
+  hub-ID `from_pretrained` validates online even when cached — the source
+  of the Little Snitch huggingface.co prompt). Pointing the conditioner at
+  the local snapshot dir (`model_path` rewrite in `engine_cli.py`,
+  `subfolder` popped) + forcing `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1`
+  in the engine children (`engine_client.py`, escape hatch
+  `VRSFX_HUB_ONLINE=1`) makes SA3 fully offline: load 7.3 s, 1 s generate
+  1.7 s, zero endpoints sampled, clip bit-identical to the online run at
+  the same seed. MOSS was already offline-clean (local oMLX weights dir;
+  `resolve_weights_dir` short-circuits on a passed dir).
 
 ### 12.1 Carried-over pre-audit numbers (do NOT trust; re-verify)
 

@@ -23,6 +23,25 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def _local_t5_dir():
+    """Local t5gemma-b-b-ul2 snapshot dir (complete = encoder weights +
+    tokenizer), or None. The small-sfx repo bundles the conditioner's
+    T5Gemma encoder under its snapshots dir — everything needed loads
+    offline from there (probed 2026-12-04: offline load 7.3 s + 1 s
+    generate, zero network endpoints)."""
+    snaps = os.path.join(os.path.expanduser("~/.cache/huggingface/hub"),
+                         "models--stabilityai--stable-audio-3-small-sfx",
+                         "snapshots")
+    if not os.path.isdir(snaps):
+        return None
+    for rev in sorted(os.listdir(snaps)):
+        d = os.path.join(snaps, rev, "t5gemma-b-b-ul2")
+        if (os.path.isfile(os.path.join(d, "model.safetensors"))
+                and os.path.isfile(os.path.join(d, "tokenizer.json"))):
+            return d
+    return None
+
+
 def load_model(dev):
     import torch
     import torchaudio  # noqa: F401
@@ -41,6 +60,20 @@ def load_model(dev):
             "small-sfx ckpt missing from HF cache — see IDEA.md §3")
     with open(found["model_config.json"]) as f:
         cfg = json.load(f)
+    # Offline hardening (2026-12-04): the conditioner config carries the
+    # HUB identity (repo_id + subfolder) and T5GemmaConditioner's default
+    # model_name is a hub repo id — from_pretrained then validates against
+    # huggingface.co on every cold load even when fully cached (the Little
+    # Snitch prompt). model_path WINS over repo_id in the conditioner, and
+    # subfolder must be popped (it would re-nest under a local path).
+    # Falls back to hub behavior only if the local dir is genuinely absent.
+    t5 = _local_t5_dir()
+    if t5:
+        for info in (cfg.get("model", {}).get("conditioning", {})
+                     .get("configs", [])):
+            if info.get("type") == "t5gemma":
+                info["config"]["model_path"] = t5
+                info["config"].pop("subfolder", None)
     try:
         load_autoencoder(found["model_config.json"],
                          found["model.safetensors"], device=dev)

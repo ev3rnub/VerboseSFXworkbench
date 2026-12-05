@@ -91,8 +91,12 @@ pinned in `requirements.txt`.
 ## Setup
 
 Requires Python 3.13 and an Apple Silicon Mac with the model weights already in
-the Hugging Face cache (see `IDEA.md` §3 — the engine runs **online** by design
-to resolve the text conditioner).
+the Hugging Face cache. The engine runs **fully offline** (verified 2026-12-04):
+the text conditioner loads from the local `t5gemma-b-b-ul2/` snapshot dir
+(`engine_cli.py` rewrites the config's hub `repo_id`/`subfolder` to a local
+`model_path`), and the engine children force `HF_HUB_OFFLINE=1` — zero
+huggingface.co traffic on load or generate. Escape hatch: `VRSFX_HUB_ONLINE=1`
+re-enables hub traffic for debugging.
 
 ```bash
 python3.13 -m venv .venv
