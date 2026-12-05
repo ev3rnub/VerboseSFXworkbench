@@ -440,3 +440,48 @@ for speech); KOKORO is the voice engine by design.
 - **24 kHz output** — Kokoro-82M runs at 24 kHz natively; the timeline
   resamples to 44.1 kHz for consistency with SA3/MOSS, but the source quality
   is 24 kHz (adequate for speech, not ideal for music).
+
+## 15. Multilane timeline verification (t8, 2026-12-04)
+
+Live end-to-end through the REAL app methods (`_lane_add`, `_tl_add`,
+`_tl_save`) on a sandboxed DB — `scripts/verify_multilane.py`, Kokoro
+server up on :8770.
+
+**[VERIFIED] measured (run 2026-12-04 17:40):**
+
+- Voice lane 1: Kokoro `af_heart`, text ~14 words → **4.35 s** audio,
+  24 kHz mono, rms **0.0475**, synth wall time 0.17–0.20 s (matches t4's
+  0.14–0.16 s range).
+- SFX lane 2: reused quiet `.cache` wav (`moss_478198_00_7a20f18242b4.wav`,
+  48 kHz mono) → **5.00 s**, rms **0.0941**. (The script prefers a quiet
+  `.cache` wav ≤ 0.15 rms and longer than the voice line so the mix stays
+  under the 1.0 peak; falls back to a numpy 44.1 kHz stereo tone — the SFX
+  engine is never loaded.)
+- Render (SAVE): **5.000 s** == max(4.35, 5.00) exactly, 44.1 kHz stereo,
+  rms **0.1009**; params `{"engine": "timeline", "lanes": 2, clips: 2,
+  total_s: 5.0}`; desc `TIMELINE (2)`; library copy written.
+- Both lanes audible: head (0–1 s, both lanes playing) rms **0.0997**;
+  distinct tail (4.35→5.00 s, SFX lane only) render rms **0.0318** vs
+  source tail **0.0521** (ratio 0.61 — inside the 0.2–5.0 sanity band; the
+  tail carries the SFX lane, not silence or the other lane); overlap-window
+  mix rms **0.1074** > louder single lane **0.0967** → lanes SUM, they do
+  not replace each other. Recomputed mix rms matches the saved render
+  exactly (0.1009 vs 0.1009).
+- Safety scale: exercised on the way — a loud `.cache` MOSS wav (rms 0.275)
+  in lane 2 drove the 2-lane sum over peak 1.0 and the SAVE toast said
+  `mix peaked — scaled to 1.0` (the render then measures post-scale; the
+  quiet-wav preference above keeps the canonical run unscaled so the overlap
+  sum-energy check is meaningful).
+
+**[VERIFIED] UI oracle** — `scripts/ui_oracle_timeline.py`: default boot
+(SFX mode), screenshot **45,036 bytes** > 30 KB, **boot-twice determinism**
+(two independent boots byte-identical, md5 `6a527e7b…`), vision-checked:
+`LANE 1 · 0 clips · 0.0s` header, +LANE / PREVIEW / SAVE / CLEAR buttons,
+lane-x, placeholder card, no clipping. The shot is byte-identical to the
+t7-era SA3 boot shot — expected, the default UI has not changed since; an
+oracle that demanded a diff there would be testing the wrong thing (the
+t4 kokoro-mode oracle's MD5-diff rule applies only when the UI genuinely
+should differ, e.g. via `VRSFX_BOOT_ENGINE`).
+
+**Parking lot (unchanged from t6/t7):** cross-lane chip moves, per-lane
+offset, per-lane gain. No new flet landmines hit in t8 (no app.py changes).

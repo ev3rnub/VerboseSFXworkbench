@@ -157,17 +157,19 @@ rate→44.1 kHz) and concatenates them in order into one wav under
 file. **PREVIEW** plays the same mix through the speakers without saving.
 Source clips are never modified.
 
-Since t6 the timeline is **multilane**: the model is `self.lanes` (a list of
-chip lists, lane 1 = the primary list that click-to-add and drag-drop target).
-Each lane is normalized and concatenated independently, then lanes are
-zero-padded to the longest and **summed** into one float32 stereo mix. If the
-sum peaks above 1.0 the whole mix is safety-scaled to 1.0 and the SAVE/PREVIEW
-toast says so (`mix peaked — scaled to 1.0`). The flat `timeline_items`
-attribute is kept as an alias for lane 1 so pre-t6 UI code keeps working.
-Lane ops: `_lane_add()` (cap 6, toast at cap), `_lane_remove(i)` (drops the
-lane + its chips; files stay on disk/history), `_tl_add(path, prompt, lane=0)`.
-SAVE history params gain `"lanes": k`; the `TIMELINE(n)` desc count stays the
-total chip count.
+Since t6 the timeline is **multilane**: lanes run **in parallel, all starting
+at t=0** — each lane concatenates its own chips end-to-end (per-lane
+chaining), lanes never chain into each other. The model is `self.lanes` (a
+list of chip lists, lane 1 = the primary list that click-to-add and
+drag-drop target). Each lane is normalized and concatenated independently,
+then lanes are zero-padded to the longest and **summed** into one float32
+stereo mix. If the sum peaks above 1.0 the whole mix is safety-scaled to
+1.0 and the SAVE/PREVIEW toast says so (`mix peaked — scaled to 1.0`). The
+flat `timeline_items` attribute is kept as an alias for lane 1 so pre-t6 UI
+code keeps working. Lane ops: `_lane_add()` (cap 6, toast at cap),
+`_lane_remove(i)` (drops the lane + its chips; files stay on disk/history),
+`_tl_add(path, prompt, lane=0)`. SAVE history params gain `"lanes": k`; the
+`TIMELINE(n)` desc count stays the total chip count.
 
 Since t7 the band is a **vertically scrolling column of lane rows**: each row
 has a small header (`LANE n · k clips · Xs`) with an ✕ that drops that lane
@@ -178,7 +180,13 @@ gains a **+ LANE** button; click-to-add from history still lands in lane 1.
 The card keeps its fixed 150 px height (the lane column scrolls inside it —
 a taller card measurably clipped the SEED row in the 1280×800 oracle shot).
 Chip ◀ ▶ / ✕ act within their own lane only; cross-lane moves are a parking
-lot. Tests: `scripts/test_timeline_ui.py` (stub-page harness, 6 groups).
+lot (together with per-lane offset and per-lane gain — see IDEA.md §15).
+Tests: `scripts/test_timeline_ui.py` (stub-page harness, 6 groups).
+Verified live end-to-end by `scripts/verify_multilane.py` (real Kokoro
+voice clip + SFX wav through `_lane_add`/`_tl_add`/`_tl_save` on a sandboxed
+DB: duration == max lane length, both lanes audible in the mix, params
+`lanes==2`, library copy written) and `scripts/ui_oracle_timeline.py`
+(headless Chrome CDP render check of the lane band).
 
 ### Auto titles
 
@@ -274,6 +282,22 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
 - `scripts/verify_timeline_voice.py` — live timeline render: voice clip
   (24 kHz mono) + SA3 clip (44.1 kHz stereo) → 44.1 kHz stereo output via
   the `_tl_combine` algorithm. Proves the voice→timeline path works.
+- `scripts/verify_multilane.py` — t8 LIVE end-to-end for the multilane
+  timeline: real Kokoro voice clip (:8770, af_heart) in lane 1 + a quiet
+  `.cache` SFX wav (or a numpy-synthesized 44.1 kHz stereo tone — the SFX
+  engine is never loaded) in lane 2, built through the real App methods on
+  a stub page with a sandboxed DB, then SAVE and verify: duration ==
+  max(lane lengths) ±0.1 s, both lanes audible (distinct-tail energy vs
+  the source's own tail + overlap sum-energy > louder single lane),
+  params `lanes==2`, library copy. Prints every measured number; needs the
+  Kokoro server up.
+- `scripts/ui_oracle_timeline.py` — t8 headless UI oracle for the t7 lane
+  band: default boot (no `VRSFX_BOOT_ENGINE`), screenshot > 30 KB, and a
+  boot-twice determinism check (two independent boots must be
+  byte-identical — a flaky/partial render differs). Lane *logic* lives in
+  `test_timeline_ui.py`; this only proves the pixels render. The shot is
+  expected to match the older SA3 boot shot byte-for-byte (default UI
+  unchanged since t7) — identical there is the PASS signal, not a fail.
 - `scripts/ui_oracle_kokoro.py` — headless UI oracle: launches app with
   `FLET_FORCE_WEB_SERVER=1`, drives it via Chrome CDP, screenshots, and
   verifies KOKORO-mode UI renders (not gray/blank box) by checking PNG size
