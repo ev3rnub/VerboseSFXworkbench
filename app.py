@@ -29,6 +29,7 @@ Waveform drawing (Flet 1.1.4 facts, verified against the installed lib):
 Run:  .venv/bin/flet run app.py     (or: .venv/bin/python app.py)
 """
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,11 @@ VOICE_FALLBACK = [
 ]
 SPEED_LABELS = [f"{s:g}x" for s in config.SPEED_OPTIONS]
 # ---------- t9: drag-resize constants ----------
+# Optional verification channel (t10): when VRSFX_RESIZE_LOG points at a
+# file, every resize-handler state change appends one JSON line there.
+# Absent env -> zero overhead, nothing written (normal runs untouched).
+RESIZE_LOG_ENV = "VRSFX_RESIZE_LOG"
+
 # Timeline card: fixed 150 at boot, user-resizable via the top-edge
 # handle (probe-verified pan semantics: pull UP = grow, dy < 0).
 TL_MIN_H = 52
@@ -840,6 +846,7 @@ class App:
                                   self._tl_start_h - dy))
         if abs(new_h - float(self.timeline_card.height or 0)) >= 2:
             self.timeline_card.height = new_h
+            self._resize_log("timeline_height", height=new_h)
             try:
                 self.timeline_card.update()
             except Exception:
@@ -848,8 +855,26 @@ class App:
     def _tl_resize_reset(self, e=None):
         """Double-click the handle: back to the 150px default."""
         self.timeline_card.height = TL_DEFAULT_H
+        self._resize_log("timeline_reset", height=TL_DEFAULT_H)
         try:
             self.timeline_card.update()
+        except Exception:
+            pass
+
+    def _resize_log(self, kind, **kv):
+        """Append one JSON line to $VRSFX_RESIZE_LOG if that env is set.
+
+        Verification channel for the live oracles (t10): never raises,
+        never writes when the env is absent, so normal runs are untouched.
+        """
+        path = os.environ.get(RESIZE_LOG_ENV)
+        if not path:
+            return
+        try:
+            rec = {"kind": kind, "t": round(time.time(), 3)}
+            rec.update(kv)
+            with open(path, "a") as f:
+                f.write(json.dumps(rec) + "\n")
         except Exception:
             pass
 
@@ -876,6 +901,7 @@ class App:
             # fixed-height textarea semantics: content scrolls beyond
             self.prompt.min_lines = lines
             self.prompt.max_lines = lines
+            self._resize_log("prompt_lines", lines=lines)
             try:
                 self.prompt.update()
             except Exception:
@@ -897,6 +923,7 @@ class App:
         if abs(new_w - float(self.left.width or 0)) >= 2:
             self._left_w = new_w
             self.left.width = new_w
+            self._resize_log("left_width", width=new_w)
             try:
                 self.left.update()
             except Exception:

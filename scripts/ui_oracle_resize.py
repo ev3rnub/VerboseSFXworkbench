@@ -150,11 +150,13 @@ def splitter_gold_x(rows, y=400):
     return None
 
 
-def boot(port, cdp_port):
+def boot(port, cdp_port, resize_log=None):
     env = os.environ.copy()
     env["FLET_FORCE_WEB_SERVER"] = "1"
     env["FLET_SERVER_PORT"] = str(port)
     env.pop("VRSFX_BOOT_ENGINE", None)
+    if resize_log:
+        env["VRSFX_RESIZE_LOG"] = resize_log
     flet_proc = subprocess.Popen(
         [os.path.join(REPO, ".venv/bin/python"), "app.py"],
         cwd=REPO, env=env, stdout=subprocess.DEVNULL,
@@ -366,22 +368,112 @@ def _probe_handle(flet_proc, chrome_proc, user_data, kind, port, cdp_port):
             pass
 
 
+def _read_resize_log(path):
+    """Parse $VRSFX_RESIZE_LOG lines -> list of dicts (bad lines skipped)."""
+    out = []
+    if not path or not os.path.isfile(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+    return out
+
+
 def main():
     if not os.path.isfile(CHROME):
         print(f"FAIL: Chrome not found at {CHROME}")
         return 1
     os.makedirs(OUT_DIR, exist_ok=True)
     results = {}
+    log_results = {}
     alive = http_ok = False
+
+    # ---- t10 step 1b: fresh-boot baseline (no drags) — pre-change UI ----
+    port = PORT
+    cdp_port = CDP_PORT
+    base_log = os.path.join(OUT_DIR, "resize_boot.log")
+    if os.path.exists(base_log):
+        os.remove(base_log)
+    flet_proc, chrome_proc, user_data = boot(port, cdp_port, base_log)
+    try:
+        cdp = CDP(cdp_port)
+        try:
+            if not _wait_mounted(cdp, port):
+                results["baseline"] = "FAIL  flutter-view never mounted"
+            else:
+                cdp.mouse("mouseMoved", 900, 300)
+                time.sleep(0.5)
+                base_path = os.path.join(OUT_DIR, "ui_oracle_resize_boot.png")
+                size = cdp.screenshot(base_path)
+                rows = _read_png(base_path)
+                # pre-change geometry at 1280x800: timeline card 150
+                # (top border ~563), prompt field 2-6 lines (bottom
+                # border ~99), left panel ~2/7 (366 px, gold splitter).
+                tl_top = timeline_top(rows)
+                pr_bot = prompt_field_bottom(rows)
+                sp_x = splitter_gold_x(rows)
+                ok_size = size > 30 * 1024
+                ok_tl = tl_top is not None and 520 <= tl_top <= 620
+                ok_pr = pr_bot is not None and 60 <= pr_bot <= 170
+                ok_sp = sp_x is not None and 320 <= sp_x <= 420
+                log_lines = _read_resize_log(base_log)
+                ok_log = len(log_lines) == 0   # no drags -> no events
+                results["baseline"] = (
+                    "PASS " if (ok_size and ok_tl and ok_pr and ok_sp
+                                and ok_log) else "FAIL ") + (
+                    f"boot: tl_top={tl_top} pr_bottom={pr_bot} "
+                    f"splitter_x={sp_x} png={size}B resize_events="
+                    f"{len(log_lines)}")
+                print(f"  baseline: {results['baseline']}")
+        finally:
+            try:
+                cdp.close()
+            except Exception:
+                pass
+    finally:
+        try:
+            chrome_proc.terminate()
+            chrome_proc.wait(timeout=5)
+        except Exception:
+            chrome_proc.kill()
+        flet_proc.terminate()
+        try:
+            flet_proc.wait(timeout=5)
+        except Exception:
+            flet_proc.kill()
+        shutil.rmtree(user_data, ignore_errors=True)
+
     for i, kind in enumerate(("timeline", "prompt", "splitter")):
-        port = PORT + i * 2
-        cdp_port = CDP_PORT + i * 2
-        flet_proc, chrome_proc, user_data = boot(port, cdp_port)
+        port = PORT + (i + 1) * 2
+        cdp_port = CDP_PORT + (i + 1) * 2
+        rlog = os.path.join(OUT_DIR, f"resize_{kind}_events.log")
+        if os.path.exists(rlog):
+            os.remove(rlog)
+        flet_proc, chrome_proc, user_data = boot(port, cdp_port, rlog)
         try:
             ok, detail = _probe_handle(flet_proc, chrome_proc, user_data,
                                        kind, port, cdp_port)
             results[kind] = ("PASS " if ok else "FAIL ") + detail
             print(f"  {kind}: {results[kind]}")
+            # t10: app-side event log must record the resize state change
+            evs = _read_resize_log(rlog)
+            want = {"timeline": ("timeline_height", "height"),
+                    "prompt": ("prompt_lines", "lines"),
+                    "splitter": ("left_width", "width")}[kind]
+            ev_ok = any(e.get("kind") == want[0]
+                        and isinstance(e.get(want[1]), (int, float))
+                        for e in evs)
+            log_results[kind] = ("PASS " if ev_ok else "FAIL ") + (
+                f"{len(evs)} event(s): "
+                + "; ".join(f"{e.get('kind')}={e.get(want[1])}"
+                            for e in evs[-3:]))
+            print(f"  {kind} log: {log_results[kind]}")
             alive = flet_proc.poll() is None
             try:
                 urllib.request.urlopen(
@@ -404,10 +496,13 @@ def main():
 
     print(f"  server alive: {alive}, http: {http_ok}")
     ok = (all(v.startswith("PASS") for v in results.values())
+          and all(v.startswith("PASS") for v in log_results.values())
           and alive and http_ok)
     if ok:
         print("RESIZE-ORACLE PASS — all three handles resized the "
-              "rendered UI live and the server survived")
+              "rendered UI live (screenshot geometry + $VRSFX_RESIZE_LOG "
+              "event log), fresh boot matches the pre-change layout, and "
+              "the server survived")
         return 0
     print("RESIZE-ORACLE FAIL")
     return 1

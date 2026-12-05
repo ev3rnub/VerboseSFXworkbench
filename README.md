@@ -244,6 +244,33 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
 - **Cmd/Ctrl + 1–4** — play/stop variant 1–4
 - **F2** — stop everything
 
+### Resizing the UI
+
+Three pointer-only drag handles (t9) let you re-fit the workbench without
+touching any knob:
+
+1. **Timeline card height** — the 8 px strip across the top of the TIMELINE
+   card. Drag **up** to grow the card; clamped to 52 px .. (window height −
+   300 px). **Double-click** the strip to reset to the 150 px default.
+2. **Prompt box height** — the 8 px strip directly under the prompt field.
+   Drag **down** to give the field more lines (2–30, one line ≈ 24 px at the
+   current scale); the field behaves like a fixed-height textarea and scrolls
+   beyond its visible lines. Boot state is untouched (min 2 / max 6) until
+   the first drag.
+3. **INPUT panel width** — the 6 px vertical splitter between INPUT and
+   WORKBENCH. Drag **right** to widen the INPUT column; clamped to 280–720 px
+   (boot ≈ 2/7 of the window, 366 px at 1280 px). Shrinking the window
+   re-clamps the panel to ≤ 55 % of the page width so WORKBENCH/CONTEXT never
+   collapse.
+
+Resizes are **session-only** — nothing is persisted to disk; a fresh boot
+returns to the default layout. Persisted layout preferences are a parking-lot
+item (see IDEA.md §16). Verified live by `scripts/ui_oracle_resize.py`
+(headless CDP drags on fresh boots, screenshot geometry + the optional
+`$VRSFX_RESIZE_LOG` event channel: with that env set, every resize-handler
+state change appends one JSON line — used by the oracle, absent in normal
+runs).
+
 ## Project layout (runtime state — git-ignored)
 
 ```
@@ -316,10 +343,15 @@ inference — prompt adherence comes from the TEXT, not from cranking knobs:
   panel width splitter (boot = clamp(2/7 of page width), clamps 280..720,
   apply_scale re-clamps to ≤55% of page width), and exception safety
   (update() raising must not propagate out of a pan handler).
-- `scripts/ui_oracle_resize.py` — t9 LIVE oracle: boots the real app
+- `scripts/ui_oracle_resize.py` — t9/t10 LIVE oracle: boots the real app
   headless, CDP mouse-drags each handle on its OWN fresh boot, and measures
   the rendered landmark (timeline top border, prompt field bottom border,
-  splitter gold x). All three must grow and the server must survive.
+  splitter gold x). Each boot also sets `$VRSFX_RESIZE_LOG` so the app-side
+  event log is asserted (height 150→250, lines 6→11, width 366→466); a
+  fourth fresh-boot baseline pass asserts the pre-change layout (tl_top
+  563, prompt bottom 99, splitter x 366, >30 KB png, zero resize events).
+  All three handles must grow, the baseline must match, and the server must
+  survive.
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),
   oMLX kitten-tts verdict, F5-TTS-MLX cloning alternative, integration

@@ -545,6 +545,22 @@ colors), splitter gold x 366→466 (**+100 px**); server alive + http OK
 after all three. Vision-confirmed: the prompt field renders ~210 px tall
 after the drag (min_lines 6→11 live).
 
+**[VERIFIED] t10 re-verification (2026-12-04, full pass)** — oracle
+extended with a `$VRSFX_RESIZE_LOG` app-side event channel (resize
+handlers append one JSON line per state change; env absent → zero
+overhead, nothing written in normal runs) and a fresh-boot baseline
+assertion. Measured on this machine: baseline boot tl_top=563,
+prompt bottom=99, splitter x=366, png 41 954 B (>30 KB), **0 resize
+events without drags**; timeline drag → 5 events, final height
+**250.0 px** (top border 563→463, +100 px); prompt drag → 5 events,
+final **lines=11** (field bottom 99→252, +153 px); splitter drag → 5
+events, final width **466.0 px** (splitter x 366→466, +100 px); server
+alive + http OK after all four boots. Battery at t10: 8/8 test_*.py +
+check_voice_fallback (28 ids == live English subset) + verify_multilane
+LIVE E2E (render 5.000 s, head rms 0.0997 / tail 0.0318, overlap mix
+0.1074 > louder lane 0.0967, params lanes==2, library copy) — all
+exit 0.
+
 **Landmines hit while verifying (all in the ORACLE, not the app):**
 - A CDP drag over the prompt field fires its tooltip (a light-gray band
   that overlays the field) and FUSES it (gold focus ring replaces the
