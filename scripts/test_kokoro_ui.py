@@ -206,21 +206,25 @@ def main():
         a, app_mod = build_app()
         boot_engine = a.engine   # the initial sa3 client (started at boot)
         check("boot: backend defaults to sa3", a._backend == "sa3")
+        # Kokoro is the LAST engine (ENGINE_LABELS[-1]) — m2 inserted
+        # MUSIC before it, so the old hardcoded index 2 broke. Find by id.
+        KOKORO_LABEL = next(l for l, b in app_mod.ENGINE_LABEL_TO_ID.items()
+                            if b == "kokoro")
         check("boot: engine label list has kokoro",
-              len(app_mod.ENGINE_LABELS) == 3
-              and app_mod.ENGINE_LABEL_TO_ID[
-                  app_mod.ENGINE_LABELS[2]] == "kokoro")
+              len(app_mod.ENGINE_LABELS) >= 3
+              and app_mod.ENGINE_LABELS[-1] == KOKORO_LABEL
+              and app_mod.ENGINE_LABEL_TO_ID[KOKORO_LABEL] == "kokoro")
 
         # ---------- 1. switch to kokoro ----------
         print("\nswitch to kokoro:")
         # review fix 2026-12-04: the SFX prompt must survive the kokoro
         # round-trip (the greeting swap used to destroy it permanently)
         a.prompt.value = "review: sfx prompt round-trip"
-        a.eng_dd.value = app_mod.ENGINE_LABELS[2]
+        a.eng_dd.value = KOKORO_LABEL
         a.switch_engine()
         check("backend == kokoro", a._backend == "kokoro")
         check("knob synced on switch",
-              a.eng_dd.value == app_mod.ENGINE_LABELS[2])
+              a.eng_dd.value == KOKORO_LABEL)
         check("greeting replaced the SFX prompt",
               a.prompt.value == a.preset_texts["greeting"],
               f"got {a.prompt.value!r}")
@@ -349,7 +353,7 @@ def main():
         # ---------- 7. error path: server down ----------
         print("\nserver-down error path:")
         voice_client.KOKORO_BASE_URL = "http://127.0.0.1:1"   # nothing there
-        a.eng_dd.value = app_mod.ENGINE_LABELS[2]
+        a.eng_dd.value = KOKORO_LABEL
         a.switch_engine()   # voice list falls back to static + toast
         check("fallback voice list used",
               a._voice_list == app_mod.VOICE_FALLBACK)
@@ -372,7 +376,7 @@ def main():
             a_boot, _ = build_app()
             check("boot hook: backend == kokoro", a_boot._backend == "kokoro")
             check("boot hook: knob shows KOKORO",
-                  a_boot.eng_dd.value == app_mod.ENGINE_LABELS[2])
+                  a_boot.eng_dd.value == KOKORO_LABEL)
             check("boot hook: voice rows visible, SFX rows hidden",
                   a_boot.voice_row.visible and not a_boot.len_row.visible)
             check("boot hook: voice list refreshed live (english-only)",

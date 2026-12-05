@@ -98,8 +98,8 @@ LENGTHS = ["0.5s", "1s", "2s", "3s", "5s", "7s", "10s", "15s", "30s"]
 VARIANTS = [str(i) for i in range(1, config.BATCH_CAP + 1)]
 SEED_MODES = ["A · one-seed", "B · per-variant (ladder)"]
 ENGINE_LABELS = ["SA3 · small-sfx (torch)", "MOSS · v2.0 (MLX)",
-                 "KOKORO · voice (TTS)"]
-ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss", "kokoro")))
+                 "MUSIC · small-music (torch)", "KOKORO · voice (TTS)"]
+ENGINE_LABEL_TO_ID = dict(zip(ENGINE_LABELS, ("sa3", "moss", "music", "kokoro")))
 
 # Static fallback voice list — ENGLISH ONLY (Chad 2026-12-04): the app
 # shows American (a*) and British (b*) Kokoro voices; other languages are
@@ -152,9 +152,10 @@ HANDLE_H = 8               # horizontal (timeline / prompt) handles
 HANDLE_W = 6               # vertical (INPUT width) splitter
 HANDLE_BG = "#C6A43C"      # ACCENT tint — visible but not loud
 HANDLE_HOVER_BG = "#E8D18A"  # reserved for the hover-tint polish hook
-# prompt defaults swap per engine — SFX recipe vs speech text (t2)
+# prompt defaults swap per engine — SFX recipe vs speech text vs music (t2)
 SFX_HINT = "type a prompt · Enter generates · Shift+Enter new line"
 VOICE_HINT = "type speech text · Enter generates · Shift+Enter new line"
+MUSIC_HINT = "type a cinematic music prompt · Enter generates · Shift+Enter new line"
 SFX_TOOLTIP = ("SFX recipe (measured): 'TrackType: SFX' + core source + "
                "action + mic/production detail, Freesound-caption style; "
                "match duration to the sound — see README")
@@ -162,6 +163,12 @@ VOICE_TOOLTIP = ("Kokoro-82M reads the text as speech — plain sentences "
                  "work best; punctuation drives pacing (commas pause, "
                  "periods stop). Voice = language/accent, SPEED = tempo "
                  "multiplier.")
+MUSIC_TOOLTIP = ("Cinematic music recipe (m1 probe-verified): genre + mood + BPM "
+                 "descriptors — e.g. 'Epic orchestral trailer music, massive taiko "
+                 "drums, heroic brass fanfare, rising strings, 120 BPM' for trailer, "
+                 "'Dark ambient cinematic underscore, low strings, sparse piano, "
+                 "tension, slow build, film score' for underscore. BPM/instrument "
+                 "tokens are honored as conditioning text.")
 
 
 class ClipRow:
@@ -432,7 +439,9 @@ class App:
             "SA3 = stable-audio-3 small-sfx (torch/MPS, 44.1 kHz stereo, "
             "post-trained — CFG locked to 1.0). MOSS = MOSS-SoundEffect "
             "v2.0 (MLX, 48 kHz mono, weights from the oMLX model dir — "
-            "real CFG/steps guidance). KOKORO = Kokoro-82M voice TTS "
+            "real CFG/steps guidance). MUSIC = stable-audio-3 small-music "
+            "(torch/MPS, 44.1 kHz stereo, 30–120 s cinematic cues — genre + "
+            "mood + BPM descriptors). KOKORO = Kokoro-82M voice TTS "
             "(separate MLX server on :8770 — the SFX engine host is killed "
             "while it is active; speech text in, spoken wav out).")
         self.len_row, self.len_dd = knob("LEN", len_default, LENGTHS)
@@ -779,7 +788,7 @@ class App:
         except Exception:
             pass
         # Review fix (t4 oracle gap): boot straight into a given engine —
-        # VRSFX_BOOT_ENGINE=kokoro|sa3|moss. The UI oracle uses this to
+        # VRSFX_BOOT_ENGINE=kokoro|sa3|moss|music. The UI oracle uses this to
         # render KOKORO mode for real (it previously screenshotted SA3 mode
         # and labelled it kokoro — byte-identical PNGs).
         boot_engine = os.environ.get("VRSFX_BOOT_ENGINE", "").strip().lower()
@@ -1749,6 +1758,9 @@ class App:
                 self.prompt.hint_text = VOICE_HINT
                 self.prompt.tooltip = VOICE_TOOLTIP
                 self.prompt.value = self.preset_texts.get("greeting", "")
+            elif self._backend == "music":
+                self.prompt.hint_text = MUSIC_HINT
+                self.prompt.tooltip = MUSIC_TOOLTIP
             else:
                 self.prompt.hint_text = SFX_HINT
                 self.prompt.tooltip = SFX_TOOLTIP
@@ -1928,14 +1940,21 @@ class App:
             pass
 
     def _apply_backend_knobs(self):
-        """STEPS/CFG options+defaults per backend — the semantics differ:
+        """STEPS/CFG/LEN options+defaults per backend — the semantics differ:
         SA3 is adversarially post-trained (CFG locked 1.0, steps>8 useless),
-        MOSS is flow-matching (real guidance ~4.0, real steps 25–200)."""
+        MOSS is flow-matching (real guidance ~4.0, real steps 25–200),
+        MUSIC is a dedicated cinematic checkpoint (steps 25 default, cfg 1.0
+        or 3.0 optional — no clipping pathology; 30–120 s duration presets)."""
         if self._backend == "moss":
             steps_default = str(config.MOSS_STEPS_DEFAULT)
             steps_opts = list(config.MOSS_STEPS_OPTIONS)
             cfg_default = f"{config.MOSS_CFG_DEFAULT:.1f}"
             cfg_opts = list(config.MOSS_CFG_OPTIONS)
+        elif self._backend == "music":
+            steps_default = str(config.MUSIC_STEPS_DEFAULT)
+            steps_opts = list(config.MUSIC_STEPS_OPTIONS)
+            cfg_default = f"{config.MUSIC_CFG_DEFAULT:.1f}"
+            cfg_opts = list(config.MUSIC_CFG_OPTIONS)
         else:
             steps_default = str(config.STEPS)
             steps_opts = [steps_default] + [s for s in ("8", "16", "32")
@@ -1946,7 +1965,29 @@ class App:
             steps_opts.insert(0, steps_default)
         if cfg_default not in cfg_opts:
             cfg_opts.insert(0, cfg_default)
+        # LEN options swap per backend: music gets 30–120 s presets,
+        # other backends keep the SFX LENGTHS
+        if self._backend == "music":
+            len_opts = list(config.MUSIC_LENGTHS)
+            len_default = f"{config.MUSIC_DEFAULT_SECONDS:g}s"
+            if len_default not in len_opts:
+                len_default = len_opts[0]
+        else:
+            len_opts = list(LENGTHS)
+            len_default = f"{config.DURATION:g}s"
+            if len_default not in len_opts:
+                len_default = "5s"
         try:
+            # Swap LEN dropdown options per backend (music: 30–120 s
+            # presets; sa3/moss: the SFX LENGTHS). Unconditional — the
+            # options must also swap BACK when leaving music.
+            self.len_dd.options = [ft.dropdown.Option(o) for o in len_opts]
+            self.len_dd.value = len_default
+            try:
+                _ = self.len_dd.page
+                self.len_dd.update()
+            except RuntimeError:
+                pass
             self.steps_dd.options = [ft.dropdown.Option(s) for s in steps_opts]
             self.steps_dd.value = steps_default
             self.cfg_dd.options = [ft.dropdown.Option(c) for c in cfg_opts]
@@ -1974,7 +2015,11 @@ class App:
         cfg = float(self.cfg_dd.value or f"{config.CFG_SCALE:.1f}")
         mode = "mode-b" if (self.mode_dd.value or "").startswith("B") else "mode-a"
         seed_str = (self.seed_str.value or "impact").strip() or "impact"
-        seeds = config.seed_for(seed_str, config.ENGINE_NAME, mode, n)
+        # Seed key uses the engine identity — music clips get their own
+        # seed space (config.ENGINE_NAME = sa3-small-sfx for the SFX
+        # default, config.MUSIC_ENGINE_NAME = sa3-small-music for music).
+        engine_key = config.MUSIC_ENGINE_NAME if self._backend == "music" else config.ENGINE_NAME
+        seeds = config.seed_for(seed_str, engine_key, mode, n)
         return dur, steps, n, mode, seeds, cfg
 
     def set_busy(self, on, msg=None):
@@ -2173,8 +2218,11 @@ class App:
                 dur_val = float(job.get("dur") or 0.0)
             else:
                 seeds = job.get("seeds") or [None]
+                # Music clips record their engine identity separately so
+                # history params show sa3-small-music, not sa3-small-sfx.
+                engine_id = config.MUSIC_ENGINE_NAME if self._backend == "music" else config.ENGINE_NAME
                 params = {"seed": seeds[0],
-                          "engine": config.ENGINE_NAME,
+                          "engine": engine_id,
                           "mode": job.get("mode", config.MODE_DEFAULT),
                           "steps": job.get("steps"), "cfg": job.get("cfg")}
                 seed_val = seeds[0]

@@ -82,6 +82,55 @@ MOSS_CFG_DEFAULT = 4.0          # documented default; guidance WORKS on MOSS
 MOSS_CFG_OPTIONS = ("1.0", "2.0", "4.0", "7.0")
 
 
+# --- MUSIC backend (SA3 small-music dedicated checkpoint) ---
+# Separate from SA3 small-sfx: this is a music-specialized checkpoint,
+# not a renamed variant of small-sfx. Different defaults per m1 probe.
+# See docs/music_probe_findings.md for all [VERIFIED] measurements.
+MUSIC_ENGINE_NAME = "sa3-small-music"
+MUSIC_WEIGHTS_DIR_ENV = "VRSFX_MUSIC_DIR"
+MUSIC_LENGTHS = ["30s", "45s", "60s", "90s", "120s"]  # presets from m1
+MUSIC_DEFAULT_SECONDS = 45  # m1: 30/45/60 presets; 45 is a good middle ground
+MUSIC_MAX_SECONDS = 120.0  # sample_size 5,292,032 / 44100 = 120.0s exact
+MUSIC_SAMPLE_RATE = 44100  # from model_config.json, NOT assumed
+MUSIC_STEPS_DEFAULT = 25  # m1: knee of quality/speed (8 rms 0.239, 25 rms 0.275)
+MUSIC_STEPS_OPTIONS = ("8", "25", "50")
+MUSIC_CFG_DEFAULT = 1.0  # m1: cfg 3.0 does NOT clip like small-sfx (0.154% vs 0.180%)
+MUSIC_CFG_OPTIONS = ("1.0", "3.0")
+
+
+def music_weights_dir():
+    """Local weights dir for SA3 small-music, or None.
+    
+    Resolution order:
+      1. VRSFX_MUSIC_DIR env override
+      2. Walk ~/.cache/huggingface/hub for models--stabilityai--stable-audio-3-small-music
+         and assert model.safetensors + model_config.json EXIST via realpath
+         (0-byte .link pointers are not weights)
+      3. Return None (engine falls back to hub repo)
+    """
+    env = os.environ.get(MUSIC_WEIGHTS_DIR_ENV, "")
+    if env:
+        # Validate env override: must have both files at real paths
+        ckpt = os.path.realpath(os.path.join(env, "model.safetensors"))
+        cfg = os.path.realpath(os.path.join(env, "model_config.json"))
+        if os.path.isfile(ckpt) and os.path.isfile(cfg):
+            return env
+    # Walk HF cache for small-music snapshot
+    hub = os.path.expanduser("~/.cache/huggingface/hub")
+    repo = os.path.join(hub, "models--stabilityai--stable-audio-3-small-music")
+    if not os.path.isdir(repo):
+        return None
+    # Find the first snapshot with both files present (realpath-verified)
+    for root, _dirs, files in os.walk(repo):
+        if "model.safetensors" in files and "model_config.json" in files:
+            ckpt_path = os.path.realpath(os.path.join(root, "model.safetensors"))
+            cfg_path = os.path.realpath(os.path.join(root, "model_config.json"))
+            # .link pointers show as 0-byte files; real weights are ~2 GB
+            if os.path.isfile(ckpt_path) and os.path.getsize(ckpt_path) > 1_000_000_000:
+                return root
+    return None
+
+
 def moss_weights_dir():
     """Local weights dir with converted mlx/{dit,vae}.safetensors, or None."""
     env = os.environ.get(MOSS_WEIGHTS_DIR_ENV, "")

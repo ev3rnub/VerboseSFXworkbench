@@ -13,14 +13,15 @@ import threading
 REPO = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(REPO, "engine_cli.py")
 CLI_MOSS = os.path.join(REPO, "engine_cli_moss.py")
+CLI_MUSIC = os.path.join(REPO, "engine_cli_music.py")
 PYTHON = sys.executable
 
 
 class EngineClient:
     def __init__(self, device="mps", backend="sa3"):
         self.device = device
-        self.backend = backend          # "sa3" (torch/MPS) | "moss" (MLX)
-        self._cli = CLI_MOSS if backend == "moss" else CLI
+        self.backend = backend          # "sa3" (torch/MPS) | "moss" (MLX) | "music" (torch/MPS)
+        self._cli = {"sa3": CLI, "moss": CLI_MOSS, "music": CLI_MUSIC}[backend]
         self._jobs = queue.Queue()
         self._worker = None
         self._proc = None
