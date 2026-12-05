@@ -263,19 +263,27 @@ touching any knob:
    re-clamps the panel to ≤ 55 % of the page width so WORKBENCH/CONTEXT never
    collapse.
 
-Resizes are **session-only** — nothing is persisted to disk; a fresh boot
-returns to the default layout. Persisted layout preferences are a parking-lot
-item (see IDEA.md §16). Verified live by `scripts/ui_oracle_resize.py`
-(headless CDP drags on fresh boots, screenshot geometry + the optional
-`$VRSFX_RESIZE_LOG` event channel: with that env set, every resize-handler
-state change appends one JSON line — used by the oracle, absent in normal
-runs).
+Resizes are **persisted across sessions** (t11): the three numbers —
+timeline card height, prompt line count, INPUT panel width — are written to
+a JSON sidecar (`.data/ui_layout.json`) at the end of every drag gesture
+and on the timeline double-click reset. A fresh boot restores them (each
+value re-clamped to the handle ranges and the ≤ 55 % window rule, so a
+corrupt or stale file can never break the layout). **To reset:** delete
+`.data/ui_layout.json`, or double-click the timeline handle (writes the
+150 px default back). This is session-local UI state — not a preset
+(presets live in the history database). Verified live by
+`scripts/ui_oracle_resize.py` (headless CDP drags on fresh boots,
+screenshot geometry + the optional `$VRSFX_RESIZE_LOG` event channel: with
+that env set, every resize-handler state change — and `LAYOUT_SAVED` /
+`LAYOUT_LOADED` — appends one JSON line; used by the oracle, absent in
+normal runs).
 
 ## Project layout (runtime state — git-ignored)
 
 ```
 .cache/          scratch wavs + engine.log (wiped any time)
 .data/           history.db (durable generation history)
+                 ui_layout.json (t11: persisted resize layout — delete to reset)
 .projects/
   library/       durable clip copies (survive a cache wipe)
   export/        EXPORT output
@@ -336,21 +344,31 @@ runs).
   verifies KOKORO-mode UI renders (not gray/blank box) by checking PNG size
   (>30 KB = structured render). Per the sfx-verbose-sfx skill's
   windowless-UI-test pattern.
-- `scripts/test_resize_ui.py` — t9 headless test for the three drag-resize
-  handles (stub-page harness): timeline card height (pan up = grow, clamps
-  52..page-300, double-tap resets to 150), prompt box height (drag down =
-  more lines, 24px·scale per line, clamps 2..30, min_lines follows), INPUT
-  panel width splitter (boot = clamp(2/7 of page width), clamps 280..720,
-  apply_scale re-clamps to ≤55% of page width), and exception safety
-  (update() raising must not propagate out of a pan handler).
-- `scripts/ui_oracle_resize.py` — t9/t10 LIVE oracle: boots the real app
-  headless, CDP mouse-drags each handle on its OWN fresh boot, and measures
-  the rendered landmark (timeline top border, prompt field bottom border,
-  splitter gold x). Each boot also sets `$VRSFX_RESIZE_LOG` so the app-side
-  event log is asserted (height 150→250, lines 6→11, width 366→466); a
-  fourth fresh-boot baseline pass asserts the pre-change layout (tl_top
-  563, prompt bottom 99, splitter x 366, >30 KB png, zero resize events).
-  All three handles must grow, the baseline must match, and the server must
+- `scripts/test_resize_ui.py` — t9/t11 headless test for the three
+  drag-resize handles (stub-page harness): timeline card height (pan up =
+  grow, clamps 52..page-300, double-tap resets to 150), prompt box height
+  (drag down = more lines, 24px·scale per line, clamps 2..30, min_lines
+  follows), INPUT panel width splitter (boot = clamp(2/7 of page width),
+  clamps 280..720, apply_scale re-clamps to ≤55% of page width), and
+  exception safety (update() raising must not propagate out of a pan
+  handler). t11 adds the layout-persistence groups: round-trip (drag →
+  sidecar → fresh boot restores), corrupt JSON → defaults, out-of-range
+  clamps on load, missing keys → per-field defaults, double-click reset
+  writes defaults, `VRSFX_UI_LAYOUT` env override, and unwritable-path
+  swallow (all sandboxed — never writes the real `.data`).
+- `scripts/ui_oracle_resize.py` — t9/t10/t11 LIVE oracle: boots the real
+  app headless, CDP mouse-drags each handle on its OWN fresh boot, and
+  measures the rendered landmark (timeline top border, prompt field bottom
+  border, splitter gold x). Each boot also sets `$VRSFX_RESIZE_LOG` so the
+  app-side event log is asserted (height 150→250, lines 6→11, width
+  366→466); a fourth fresh-boot baseline pass asserts the pre-change
+  layout (tl_top 563, prompt bottom 99, splitter x 366, >30 KB png, zero
+  drag events); a fifth pass seeds `.cache/ui_layout_seed.json`
+  (`VRSFX_UI_LAYOUT` redirect) and asserts the seeded layout restores on
+  boot via `LAYOUT_LOADED` + screenshot geometry (tl_top 393, splitter x
+  500), then cleans the seed up. All boots sandbox the layout path so no
+  oracle run ever writes the real `.data/ui_layout.json`. All three handles
+  must grow, the baseline + persist passes must match, and the server must
   survive.
 - `docs/voice-research.md` — local voice-model research (2026-12-04):
   Kokoro-82M already serving on :8770 (54 voices, measured latencies),

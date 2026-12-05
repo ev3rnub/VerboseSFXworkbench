@@ -133,16 +133,26 @@ def prompt_field_bottom(rows):
     return ys[1] if len(ys) >= 2 else (ys[0] if ys else None)
 
 
-def timeline_top(rows):
-    """The timeline card's top border near the bottom of the page."""
-    ys = border_ys(rows, 640, 400, len(rows))
+def timeline_top(rows, y0=400):
+    """The timeline card's top border near the bottom of the page.
+
+    t11: y0 is a tunable scan start — the DEFAULT layout puts the card
+    top at ~563, but a seeded layout can move it higher (a 320px card
+    tops at ~393), so the persist check scans from y0=350."""
+    ys = border_ys(rows, 640, y0, len(rows))
     return ys[0] if ys else None
 
 
 def splitter_gold_x(rows, y=400):
     """The x of the gold splitter strip (HANDLE_BG #C6A43C) in a row —
-    the INPUT|WORKBENCH border. None if not found."""
-    for x in range(len(rows[0])):
+    the INPUT|WORKBENCH border. None if not found.
+
+    t11: the horizontal timeline handle strip is ALSO gold (#C6A43C) and
+    spans most of the page width, so a vertical scan at y=400 can hit
+    it before the real splitter. Restrict to the left 60% of the row
+    (the splitter lives at <= 55% of page width by construction)."""
+    x_max = int(len(rows[0]) * 0.60)
+    for x in range(x_max):
         c = rows[y][x]
         if (abs(c[0] - 198) < 25 and abs(c[1] - 164) < 25
                 and abs(c[2] - 60) < 25):
@@ -150,13 +160,34 @@ def splitter_gold_x(rows, y=400):
     return None
 
 
-def boot(port, cdp_port, resize_log=None):
+def _read_layout_file(path):
+    """Parse a layout sidecar -> dict ({} when missing/corrupt)."""
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def boot(port, cdp_port, resize_log=None, layout_file=None):
     env = os.environ.copy()
     env["FLET_FORCE_WEB_SERVER"] = "1"
     env["FLET_SERVER_PORT"] = str(port)
     env.pop("VRSFX_BOOT_ENGINE", None)
     if resize_log:
         env["VRSFX_RESIZE_LOG"] = resize_log
+    # t11: the app process has NO test sandbox — without an explicit
+    # VRSFX_UI_LAYOUT every drag would write the REAL .data/ui_layout.json
+    # and leak layout state between oracle boots. Default: a per-run
+    # sandbox path under .cache (cleaned in main's finally).
+    if layout_file:
+        env["VRSFX_UI_LAYOUT"] = layout_file
+    else:
+        env["VRSFX_UI_LAYOUT"] = os.path.join(
+            OUT_DIR, f"ui_layout_oracle_{port}.json")
     flet_proc = subprocess.Popen(
         [os.path.join(REPO, ".venv/bin/python"), "app.py"],
         cwd=REPO, env=env, stdout=subprocess.DEVNULL,
@@ -284,8 +315,14 @@ def _probe_handle(flet_proc, chrome_proc, user_data, kind, port, cdp_port):
         if kind == "timeline":
             # card top border ~y=563; 8px gold handle strip y~=574..581.
             # Drag UP; verdict = top border moves UP by ~dy.
+            # t11: a seeded layout can move the card (and its handle), so
+            # sweep a y band around the MEASURED top border instead of a
+            # fixed 574..581 guess.
             top_0 = timeline_top(rows_before)
-            for y0 in (577, 575, 579, 573, 581):
+            if top_0 is None:
+                return False, "no timeline top border found"
+            y_candidates = [top_0 + d for d in (14, 12, 16, 10, 18, 8, 20)]
+            for y0 in y_candidates:
                 cdp.mouse("mouseMoved", 900, 300)
                 time.sleep(0.3)
                 after = os.path.join(OUT_DIR, "resize_tl.png")
@@ -308,6 +345,9 @@ def _probe_handle(flet_proc, chrome_proc, user_data, kind, port, cdp_port):
             # gray border) and fires its tooltip (a light-gray band),
             # so: accept BOTH border colors, and park the mouse before
             # the measurement shot.
+            # t11: a seeded layout can change the field height (and the
+            # handle's y), so sweep a band around the MEASURED field
+            # bottom instead of a fixed 104..132 guess.
             def field_box(rows):
                 ys = []
                 for y in range(30, 300):
@@ -328,7 +368,11 @@ def _probe_handle(flet_proc, chrome_proc, user_data, kind, port, cdp_port):
                 return (top, ys[-1])
 
             box_0 = field_box(rows_before)
-            for y0 in (112, 120, 126, 104, 132):
+            if box_0 is None:
+                return False, "no prompt field box found"
+            handle_y = box_0[1] + 13     # strip sits ~13px below the field
+            y_candidates = [handle_y + d for d in (0, -6, 6, -12, 12, -18, 18)]
+            for y0 in y_candidates:
                 cdp.mouse("mouseMoved", 900, 300)
                 time.sleep(0.3)
                 after = os.path.join(OUT_DIR, "resize_pr.png")
@@ -390,6 +434,10 @@ def main():
         print(f"FAIL: Chrome not found at {CHROME}")
         return 1
     os.makedirs(OUT_DIR, exist_ok=True)
+    # t11: every oracle boot gets a SANDBOX layout path (boot() defaults
+    # VRSFX_UI_LAYOUT to .cache/ui_layout_oracle_<port>.json) so drags
+    # never write the real .data/ui_layout.json. Collect them for cleanup.
+    oracle_layouts = []
     results = {}
     log_results = {}
     alive = http_ok = False
@@ -423,13 +471,19 @@ def main():
                 ok_pr = pr_bot is not None and 60 <= pr_bot <= 170
                 ok_sp = sp_x is not None and 320 <= sp_x <= 420
                 log_lines = _read_resize_log(base_log)
-                ok_log = len(log_lines) == 0   # no drags -> no events
+                # t11: a LAYOUT_LOADED line is EXPECTED at boot now (the
+                # app reads the sidecar during __init__); drag events are
+                # what must NOT be there without drags.
+                drag_lines = [e for e in log_lines
+                              if e.get("kind") != "LAYOUT_LOADED"]
+                ok_log = len(drag_lines) == 0   # no drags -> no resize events
                 results["baseline"] = (
                     "PASS " if (ok_size and ok_tl and ok_pr and ok_sp
                                 and ok_log) else "FAIL ") + (
                     f"boot: tl_top={tl_top} pr_bottom={pr_bot} "
                     f"splitter_x={sp_x} png={size}B resize_events="
-                    f"{len(log_lines)}")
+                    f"{len(drag_lines)} layout_loaded="
+                    f"{len(log_lines) - len(drag_lines)}")
                 print(f"  baseline: {results['baseline']}")
         finally:
             try:
@@ -455,6 +509,8 @@ def main():
         rlog = os.path.join(OUT_DIR, f"resize_{kind}_events.log")
         if os.path.exists(rlog):
             os.remove(rlog)
+        ol = os.path.join(OUT_DIR, f"ui_layout_oracle_{port}.json")
+        oracle_layouts.append(ol)
         flet_proc, chrome_proc, user_data = boot(port, cdp_port, rlog)
         try:
             ok, detail = _probe_handle(flet_proc, chrome_proc, user_data,
@@ -493,6 +549,90 @@ def main():
             except Exception:
                 flet_proc.kill()
             shutil.rmtree(user_data, ignore_errors=True)
+
+    # ---- t11: persistence round-trip — seed a layout file, boot, and
+    # assert via the event log (LAYOUT_LOADED) + the screenshot geometry
+    # that the seeded values restored. No drags: the app must boot with
+    # the seeded layout. Clean up the seed + log after.
+    seed_path = os.path.join(OUT_DIR, "ui_layout_seed.json")
+    seed_log = os.path.join(OUT_DIR, "resize_persist_events.log")
+    for p in (seed_path, seed_log):
+        if os.path.exists(p):
+            os.remove(p)
+    seeded = {"timeline_h": 320.0, "prompt_lines": 9, "left_w": 500.0}
+    with open(seed_path, "w") as f:
+        json.dump(seeded, f)
+    port = PORT + 20
+    cdp_port = CDP_PORT + 20
+    flet_proc, chrome_proc, user_data = boot(port, cdp_port, seed_log,
+                                             layout_file=seed_path)
+    try:
+        cdp = CDP(cdp_port)
+        try:
+            if not _wait_mounted(cdp, port):
+                results["persist"] = "FAIL  flutter-view never mounted"
+            else:
+                cdp.mouse("mouseMoved", 900, 300)
+                time.sleep(0.5)
+                shot = os.path.join(OUT_DIR, "ui_oracle_resize_persist.png")
+                size = cdp.screenshot(shot)
+                rows = _read_png(shot)
+                # seeded timeline 320 at 1280x800 -> top border ~393
+                # (563 - (320-150) = 393); seeded left 500 -> splitter
+                # gold x ~500 (was 366 default). Scan ranges: timeline
+                # top border from y=350 (seeded card is taller, its top
+                # border is higher); splitter gold from y=380 (the gold
+                # strip runs the full band height, but the seeded layout
+                # can shift where the horizontal timeline handle sits).
+                tl_top = timeline_top(rows, y0=350)
+                sp_x = splitter_gold_x(rows, y=380)
+                ok_size = size > 30 * 1024
+                ok_tl = tl_top is not None and 350 <= tl_top <= 440
+                ok_sp = sp_x is not None and 460 <= sp_x <= 545
+                evs = _read_resize_log(seed_log)
+                loaded = next((e for e in evs if e.get("kind") == "LAYOUT_LOADED"), None)
+                ok_log = (loaded is not None
+                          and loaded.get("timeline_h") == 320.0
+                          and loaded.get("prompt_lines") == 9
+                          and loaded.get("left_w") == 500)
+                # file must be untouched (boot only reads; no save at boot)
+                ok_unchanged = _read_layout_file(seed_path) == seeded
+                results["persist"] = (
+                    "PASS " if (ok_size and ok_tl and ok_sp and ok_log
+                                and ok_unchanged) else "FAIL ") + (
+                    f"seed tl_h=320 lines=9 left_w=500 -> "
+                    f"tl_top={tl_top} splitter_x={sp_x} png={size}B "
+                    f"LOADED={loaded is not None} file_unchanged={ok_unchanged}")
+                print(f"  persist: {results['persist']}")
+        finally:
+            try:
+                cdp.close()
+            except Exception:
+                pass
+    finally:
+        try:
+            chrome_proc.terminate()
+            chrome_proc.wait(timeout=5)
+        except Exception:
+            chrome_proc.kill()
+        flet_proc.terminate()
+        try:
+            flet_proc.wait(timeout=5)
+        except Exception:
+            flet_proc.kill()
+        shutil.rmtree(user_data, ignore_errors=True)
+        for p in (seed_path, seed_log):     # t11: clean up the seed
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    # t11: clean up every sandbox layout file the oracle boots wrote
+    for p in oracle_layouts:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
     print(f"  server alive: {alive}, http: {http_ok}")
     ok = (all(v.startswith("PASS") for v in results.values())

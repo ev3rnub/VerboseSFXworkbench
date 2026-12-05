@@ -573,3 +573,41 @@ exit 0.
 - One handle's drag must never share a boot with another's measurement
   (the timeline drag's state change confused the prompt probe) — each
   handle gets a fresh app+chrome process pair.
+
+**[VERIFIED] t11 layout persistence (2026-12-04, full pass)** — the three
+resize numbers (timeline card height, prompt line count, INPUT panel
+width) persist across sessions in a JSON sidecar `.data/ui_layout.json`
+(schema `{"timeline_h": float, "prompt_lines": int, "left_w": float}`;
+`config.UI_LAYOUT_PATH`, `$VRSFX_UI_LAYOUT` env override — tests sandbox
+there, never write the real `.data`). WRITE: one atomic write (temp file +
+`os.replace`) per handle's `pan_end` gesture and on the timeline
+double-click reset; any write error is swallowed with a single toast/log
+line (layout is convenience — never crash the app). READ: in
+`App.__init__` BEFORE the controls are built; every value re-clamped to
+the t9 handle ranges (52..max(240, page−300) / 2..30 / 280..720) AND the
+window rule (left_w ≤ 55 % of page.width at boot); missing file / corrupt
+JSON / out-of-range / missing keys degrade PER-FIELD to defaults
+(timeline 150, prompt min2/max6, left = 2/7 clamp), unknown keys ignored
+(forward compatible). A valid sidecar sets prompt `min_lines = max_lines =
+prompt_lines`; a missing/invalid one keeps the historical boot state.
+`LAYOUT_LOADED` / `LAYOUT_SAVED` lines go on the `$VRSFX_RESIZE_LOG`
+channel so the oracle verifies without screenshots. Stub tests:
+`scripts/test_resize_ui.py` 11 groups all pass (round-trip: drag →
+sidecar {290, 12, 500} → fresh boot restores all three; corrupt →
+defaults + clean rewrite; tl_h 5→52, lines 99→30, left_w 9999→704 at
+1280 px (window rule beats LEFT_MAX_W); partial file → per-field
+defaults; reset writes timeline_h=150; env override redirects read AND
+write; unwritable path → swallowed + toast). LIVE: `ui_oracle_resize.py`
+persist pass seeds `{timeline_h: 320, prompt_lines: 9, left_w: 500}` →
+boot renders tl_top **393** (563−170, seeded 320 px card), splitter gold x
+**500**, prompt field ~9 lines, `LAYOUT_LOADED` logged, seed file
+untouched by boot, seed cleaned up; battery 9/9 exit 0 (8 test_*.py +
+check_voice_fallback). Oracle landmine added: EVERY oracle boot must set
+`VRSFX_UI_LAYOUT` to a sandbox path — the app process has no test
+sandbox, so without it the first drag wrote the real `.data/ui_layout.json`
+and leaked layout state into every later boot (baseline + all three handle
+probes then failed until the stray file was deleted). Also: the seeded
+timeline's gold top-edge handle strip is the same color as the splitter
+(#C6A43C) and spans the page width, so `splitter_gold_x` must restrict its
+scan to the left 60 % of the row, and the timeline/prompt probes must
+sweep y bands around the MEASURED landmark (a seeded layout moves both).

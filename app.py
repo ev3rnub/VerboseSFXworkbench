@@ -138,6 +138,8 @@ TL_DEFAULT_H = 150
 # it (drag DOWN = more lines). One text line ~= 24 * scale px.
 PROMPT_MIN_LINES = 2
 PROMPT_MAX_LINES = 30
+PROMPT_MAX_LINES_BOOT = 6      # t11: boot max_lines (no sidecar);
+                               # _layout_load's per-field default too
 PROMPT_LINE_PX = 24
 # INPUT panel width: boot = clamp(2/7 of page width) — the old fixed
 # expand=2 proportion of a 1280px band — then drag-resizable on the
@@ -341,11 +343,32 @@ class App:
         self.engine.set_sink(self.on_engine_event)
         self.engine.start_worker()
 
+        # t11: persisted UI layout (timeline height / prompt line count /
+        # left INPUT panel width). Read BEFORE the controls are built so
+        # the values land as the INITIAL state: timeline card height,
+        # prompt min_lines = max_lines = lines, left width (+expand=None
+        # per t9's boot path). _layout_save() writes the sidecar at every
+        # handle's pan_end / the timeline double-tap reset. Missing/
+        # corrupt/out-of-range files degrade per-field to defaults
+        # (forward compatible: unknown keys ignored).
+        self._layout_tl_h, self._layout_lines, self._layout_left_w = \
+            self._layout_load()
+        if not self._layout_lines_present:
+            # t11: no usable prompt_lines in the sidecar -> the
+            # historical boot state (min 2 / max 6 lines). A stored
+            # prompt_lines restores min_lines = max_lines = lines.
+            self._layout_lines = PROMPT_MAX_LINES_BOOT
+
         # ---------- prompt (the ONE typing layer, R6) ----------
         self.prompt = ft.TextField(
             value="metallic clang, reverb tail",
             hint_text="type a prompt · Enter generates · Shift+Enter new line",
-            multiline=True, min_lines=PROMPT_MIN_LINES, max_lines=6,
+            multiline=True,
+            # t11: a stored prompt_lines sets min_lines = max_lines =
+            # lines; missing key -> the historical boot state min2/max6.
+            min_lines=(self._layout_lines if self._layout_lines_present
+                       else PROMPT_MIN_LINES),
+            max_lines=self._layout_lines,
             shift_enter=True,
             tooltip="SFX recipe (measured): 'TrackType: SFX' + core source + "
                     "action + mic/production detail, Freesound-caption style; "
@@ -554,12 +577,13 @@ class App:
                               font_family=MONO)
 
         # ---------- t9: prompt-box resize handle (BELOW the field) ----------
-        self._pr_start_lines = PROMPT_MIN_LINES
+        self._pr_start_lines = self._layout_lines
         self._pr_start_y = None
         self.prompt_resize_handle = self._resize_handle(
             horizontal=True,
             on_start=self._pr_pan_start,
             on_update=self._pr_pan_update,
+            on_pan_end=self._pr_pan_end,
             tooltip="drag to resize the prompt box (2-30 lines)")
 
         # ---------- results (center) ----------
@@ -583,8 +607,17 @@ class App:
         self._lw_start_w = None
         self._lw_start_x = None
         boot_w = getattr(page, "width", None) or DESIGN_W
-        self._left_w = int(max(LEFT_MIN_W, min(LEFT_MAX_W,
-                                               round(boot_w * 2.0 / 7.0))))
+        # t11: a persisted left width wins over the 2/7 default; window
+        # rule at boot (<= 55% of page width, same as apply_scale) clamps
+        # it so WORKBENCH/CONTEXT never collapse on a narrow window.
+        cap_w = boot_w * LEFT_MAX_RATIO
+        if self._layout_left_w is not None:
+            self._left_w = int(max(LEFT_MIN_W, min(LEFT_MAX_W,
+                                                   round(cap_w),
+                                                   self._layout_left_w)))
+        else:
+            self._left_w = int(max(LEFT_MIN_W, min(LEFT_MAX_W,
+                                                   round(boot_w * 2.0 / 7.0))))
         self.left = ft.Container(
             content=ft.Column(
                 controls=[
@@ -615,6 +648,7 @@ class App:
             horizontal=False,
             on_start=self._lw_pan_start,
             on_update=self._lw_pan_update,
+            on_pan_end=self._lw_pan_end,
             tooltip="drag to resize the INPUT panel")
 
         self.mid = ft.Container(
@@ -699,16 +733,17 @@ class App:
             tooltip="Remove every clip from the timeline")
         # t9: the card's top-edge resize handle is created BEFORE the
         # card (first child of its Column; the card clamp includes it).
-        self._tl_start_h = float(TL_DEFAULT_H)
+        self._tl_start_h = float(self._layout_tl_h)
         self._tl_start_y = None
         self.timeline_resize_handle = self._resize_handle(
             horizontal=True,
             on_start=self._tl_pan_start,
             on_update=self._tl_pan_update,
+            on_pan_end=self._tl_pan_end,
             on_double_tap=self._tl_resize_reset,
             tooltip="drag up/down to resize · double-click to reset")
         self.timeline_card = ft.Container(
-            height=TL_DEFAULT_H, bgcolor=PANEL,
+            height=self._layout_tl_h, bgcolor=PANEL,
             padding=ft.Padding.symmetric(vertical=10, horizontal=12),
             border=ft.Border(top=ft.BorderSide(1, BORDER)),
             content=ft.Column(spacing=6, controls=[
@@ -760,7 +795,7 @@ class App:
 
     # ---------- helpers ----------
     def _resize_handle(self, horizontal, on_start, on_update,
-                       on_double_tap=None, tooltip=None):
+                       on_pan_end=None, on_double_tap=None, tooltip=None):
         """One drag-resize handle (t9, probe-verified pattern).
 
         horizontal=True  -> a HANDLE_H-tall strip that resizes HEIGHT
@@ -796,7 +831,14 @@ class App:
                 pass
 
         def _end(e):
-            pass
+            # t11: ONE layout write per gesture, never mid-drag — pan_end
+            # is the only place _layout_save() fires from a drag.
+            if on_pan_end is None:
+                return
+            try:
+                on_pan_end(e)
+            except Exception:
+                pass
 
         def _double_tap(e):
             if on_double_tap is None:
@@ -829,6 +871,106 @@ class App:
         page_h = getattr(self.page, "height", None) or DESIGN_H
         return max(240.0, float(page_h) - 300.0)
 
+    # ---------- t11: layout persistence (.data/ui_layout.json sidecar) ----------
+    # THREE numbers survive a reboot: timeline card height, prompt line
+    # count, left INPUT panel width. This is session-local UI STATE —
+    # NOT a preset (those live in the params table, .data/history.db).
+    # Read: missing file / corrupt JSON / out-of-range -> per-field
+    # defaults, re-clamped to the t9 ranges AND the window rule
+    # (left_w <= 55% of page width); unknown keys ignored, missing keys
+    # default individually (forward compatible). Write: atomic temp file
+    # + os.replace, ONE write per pan_end gesture / double-tap reset;
+    # any error is swallowed (layout is convenience, never crash the app).
+
+    def _layout_path(self):
+        """config.UI_LAYOUT_PATH unless $VRSFX_UI_LAYOUT redirects it
+        (tests sandbox there — never write the real .data during tests)."""
+        p = os.environ.get(config.UI_LAYOUT_ENV, "").strip()
+        return p or config.UI_LAYOUT_PATH
+
+    def _layout_load(self):
+        """(timeline_h, prompt_lines, left_w) for the INITIAL controls.
+
+        left_w is None when no valid left_w key was stored (boot then
+        uses the 2/7 default). Every value is clamped to the t9 handle
+        ranges; the left width additionally obeys the window rule at
+        boot (<= 55% of page.width). Emits a LAYOUT_LOADED line on the
+        $VRSFX_RESIZE_LOG channel when that env is set (the oracle's
+        no-screenshot verification hook); _resize_log never raises, so
+        running it mid-__init__ is safe. Never raises itself — a broken
+        sidecar is a non-event, the app just boots at defaults."""
+        tl_h = float(TL_DEFAULT_H)
+        lines = PROMPT_MAX_LINES_BOOT   # per-field default (no sidecar)
+        lines_present = False           # True when the file had prompt_lines
+        left_w = None
+        file_valid = False   # True only when the sidecar parsed as a dict
+        path = self._layout_path()
+        try:
+            with open(path, "r") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                file_valid = True
+                # t11: a VALID sidecar restores all three numbers as
+                # initial state — prompt min_lines = max_lines = lines
+                # (a stored prompt_lines may be lower than the 6 boot
+                # default; the clamp below keeps it in [2, 30]).
+                v = data.get("timeline_h")
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    tl_h = float(v)
+                v = data.get("prompt_lines")
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    lines = int(v)
+                    lines_present = True
+                v = data.get("left_w")
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    left_w = float(v)
+        except Exception:
+            pass            # missing / unreadable / corrupt -> defaults
+        # re-clamp to the t9 ranges (out-of-range values clamp, not error)
+        tl_h = max(TL_MIN_H, min(self._tl_tl_max_h(), tl_h))
+        lines = max(PROMPT_MIN_LINES, min(PROMPT_MAX_LINES, lines))
+        if left_w is not None:
+            page_w = getattr(self.page, "width", None) or DESIGN_W
+            cap_w = float(page_w) * LEFT_MAX_RATIO      # window rule
+            left_w = max(LEFT_MIN_W, min(LEFT_MAX_W, round(cap_w),
+                                         round(left_w)))
+        self._layout_file_valid = file_valid
+        self._layout_lines_present = lines_present
+        self._resize_log("LAYOUT_LOADED", timeline_h=tl_h,
+                         prompt_lines=lines,
+                         left_w=(None if left_w is None else int(left_w)),
+                         path=path)
+        return tl_h, lines, (None if left_w is None else int(left_w))
+
+    def _layout_save(self):
+        """Persist the three numbers to the sidecar (atomic temp file +
+        os.replace). Called at each handle's pan_end and on the timeline
+        double-tap reset. Any failure is swallowed with a single toast +
+        log line — never crash the app over layout convenience."""
+        try:
+            state = {
+                "timeline_h": round(float(self.timeline_card.height
+                                          or TL_DEFAULT_H), 1),
+                "prompt_lines": int(self.prompt.max_lines
+                                    or PROMPT_MIN_LINES),
+                "left_w": round(float(self.left.width or self._left_w), 1),
+            }
+            path = self._layout_path()
+            d = os.path.dirname(path)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            tmp = path + f".tmp{os.getpid()}"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+            os.replace(tmp, path)
+            self._resize_log("LAYOUT_SAVED", **state)
+        except Exception as ex:
+            try:
+                print(f"[sfx] layout save skipped: {ex}")
+                self.toast("layout not saved (ignored)")
+            except Exception:
+                pass
+
     # --- timeline card height (top-edge handle; pull UP = grow) ---
     def _tl_pan_start(self, e):
         self._tl_start_h = float(self.timeline_card.height
@@ -856,10 +998,21 @@ class App:
         """Double-click the handle: back to the 150px default."""
         self.timeline_card.height = TL_DEFAULT_H
         self._resize_log("timeline_reset", height=TL_DEFAULT_H)
+        self._layout_save()        # t11: reset writes the defaults
         try:
             self.timeline_card.update()
         except Exception:
             pass
+
+    def _tl_pan_end(self, e=None):
+        # t11: one write per gesture — never mid-drag
+        self._layout_save()
+
+    def _pr_pan_end(self, e=None):
+        self._layout_save()
+
+    def _lw_pan_end(self, e=None):
+        self._layout_save()
 
     def _resize_log(self, kind, **kv):
         """Append one JSON line to $VRSFX_RESIZE_LOG if that env is set.

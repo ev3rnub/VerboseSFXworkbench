@@ -23,6 +23,16 @@ CACHE_DIR = os.path.join(REPO, ".cache")      # wav scratch (wiped any time)
 DB_PATH = os.path.join(REPO, ".data", "history.db")
 PROJECTS_DIR = os.path.join(REPO, ".projects")  # SFX Projects = persistent libs
 
+# --- UI layout persistence (t11) ---
+# Session-local UI STATE (timeline card height, prompt line count, left
+# INPUT panel width) — NOT a preset (those live in the params table).
+# JSON sidecar {"timeline_h": float, "prompt_lines": int, "left_w": float};
+# VRSFX_UI_LAYOUT redirects the path (tests sandbox there, never write the
+# real .data during tests). Read = per-field defaults + clamp; write = at
+# each handle's pan_end / timeline reset (see app.py _layout_save).
+UI_LAYOUT_ENV = "VRSFX_UI_LAYOUT"
+UI_LAYOUT_PATH = os.path.join(REPO, ".data", "ui_layout.json")
+
 # --- auto titles (t5): a small oMLX chat model names history clips ---
 OMLX_BASE_URL = os.environ.get("VRSFX_OMLX_URL",
                                "http://127.0.0.1:8000/v1")
