@@ -729,3 +729,32 @@ played, _clear_rows kills playback) — ALL PASS; battery re-run green
 (test_ui_regressions, test_timeline_combine, test_multilane_combine,
 test_music_integration 23/23, test_voice_client, test_voice_presets,
 test_timeline_ui, test_kokoro_ui, test_resize_ui).
+
+## 19. Prompt-truncation fix (2026-12-05)
+
+**Report:** selecting a clip in HISTORY showed the original prompt cut
+off. **Root cause:** truncation was baked into DATA, not just display —
+four points lost the tail permanently:
+
+1. `hist_row()` saved the DB prompt column as `prompt[:80]` (live DB
+   proof: id 108 stored exactly 80 chars, tail gone).
+2. `render_history()` labels used `raw_prompt[:48]` with no ellipsis,
+   and the PLAY-restore / timeline-tap / drag-payload closures all
+   carried that 48-char fragment; the row tooltip only showed the full
+   prompt when a title existed.
+3. `_tl_add()` stored chip prompts as `[:40]`.
+4. `_tl_save()` desc stored `first_prompt[:48]`.
+
+**Fix — truncation is display-only now:** DB rows, chip dicts, closures,
+tooltips, and drag payloads carry the FULL prompt. Row labels ellipsize
+honestly (`raw[:48] + "…"` when cut); timeline chip labels ellipsize at
+24 chars and the chip Container carries a `tooltip=` with the full text
+(`ft.Container.tooltip` verified present in flet 1.1.4). Pre-existing DB
+rows keep their truncated tails (data was lost at save time — nothing to
+recover); new saves store everything.
+
+**[VERIFIED] tests:** `scripts/test_prompt_truncation.py` (10 checks:
+DB full-prompt save, tooltip/label/payload/PLAY-restore fidelity, chip
+dict + chip tooltip, TIMELINE desc; fake Popen, sandboxed DBs per test)
+— ALL PASS; full battery re-run 10/10 green (incl. test_timeline_ui's
+`TIMELINE (2)` desc assertion — prefix unchanged, only the cap removed).

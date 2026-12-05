@@ -443,6 +443,11 @@ normal runs).
   clobber a library wav (different content → `name~1.ext`, identical →
   reuse); rows are stopped before replacement (`_clear_rows`). Stub-page
   harness, fake pipe + fake Popen — no engine, no audio, no network.
+- `scripts/test_prompt_truncation.py` — regression test for the
+  2026-12-05 prompt-truncation bug (HISTORY showed cut-off prompts):
+  DB rows, chip dicts, closures, and tooltips all carry the FULL prompt
+  now; truncation is display-only with honest `…` ellipses (row label
+  48, chip label 24 + chip tooltip). Stub-page harness, fake Popen.
 
 ## AI Assistance
 

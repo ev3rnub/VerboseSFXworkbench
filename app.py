@@ -1214,7 +1214,11 @@ class App:
         for r in self._hist_rows:
             cid = r[0]
             raw_prompt = r[2] or ""
-            prompt = raw_prompt[:48]
+            # label-only truncation with an honest ellipsis; the FULL
+            # prompt rides the closures (PLAY restore, timeline chip),
+            # the tooltip, and the drag payload — display never loses
+            # data (2026-12-05 'original prompt gets cut off' report)
+            disp = raw_prompt[:48] + ("…" if len(raw_prompt) > 48 else "")
             title = (r[7] if len(r) > 7 else None) or ""
             path = r[4]
             rms = float(r[5]) if r[5] is not None else 0.0
@@ -1225,7 +1229,7 @@ class App:
                 content=ft.Text("PLAY", size=10 * s, font_family=MONO),
                 width=58 * s, height=28 * s, style=BTN_STYLE,
                 disabled=not has_file,
-                on_click=lambda e, p=path, t=prompt, m=rms:
+                on_click=lambda e, p=path, t=raw_prompt, m=rms:
                 self.from_history(t, p, m, play=True))
             find = ft.FilledTonalButton(
                 content=ft.Text("FIND", size=10 * s, font_family=MONO),
@@ -1241,11 +1245,11 @@ class App:
                 tooltip="Delete this clip from history + its wav file")
             label = ft.GestureDetector(
                 expand=True,
-                on_tap=lambda e, p=path, t=prompt: self._tl_add(p, t),
-                tooltip=(f"{raw_prompt}\n\n" if title else "")
+                on_tap=lambda e, p=path, t=raw_prompt: self._tl_add(p, t),
+                tooltip=(f"{raw_prompt}\n\n" if raw_prompt else "")
                         + "click = add to lane 1 · drag the row onto a "
                         "lane to chain it",
-                content=ft.Text(("✗ " if not ok else "") + (title or prompt),
+                content=ft.Text(("✗ " if not ok else "") + (title or disp),
                                  size=10 * s,
                                  color=MUT if not ok else TXT,
                                  font_family=MONO))
@@ -1253,7 +1257,7 @@ class App:
                          vertical_alignment=ft.CrossAxisAlignment.CENTER)
             if path and os.path.isfile(path):
                 drag = ft.Draggable(content=row, group="sfx-clip")
-                drag._payload = {"path": path, "prompt": prompt}
+                drag._payload = {"path": path, "prompt": raw_prompt}
                 items.append(drag)
             else:
                 items.append(row)
@@ -1400,7 +1404,9 @@ class App:
         except Exception:
             dur = 0.0
         self.lanes[lane].append(
-            {"path": path, "prompt": (prompt or "")[:40], "dur": dur})
+            # FULL prompt stored on the chip (display truncation lives in
+            # _tl_chip; the dict must not lose data — 2026-12-05 report)
+            {"path": path, "prompt": prompt or "", "dur": dur})
         self._render_timeline()
         n_lane = len(self.lanes[lane])
         self.toast(f"+ timeline lane {lane + 1}: {n_lane} clip(s), "
@@ -1449,13 +1455,18 @@ class App:
         dur, < > move, x remove). t7: the buttons act on THIS chip's own
         lane (lane arg), never on a global flat list."""
         s = self._scale
+        full_prompt = it.get("prompt") or ""
+        chip_label = (f"{i + 1}. " + full_prompt)
+        if len(chip_label) > 24:
+            chip_label = chip_label[:24] + "…"
         return ft.Container(
             width=170 * s,
             padding=ft.Padding.symmetric(vertical=8, horizontal=6),
             bgcolor=PANEL,
             border=ft.Border.all(1, BORDER), border_radius=6,
+            tooltip=full_prompt or None,
             content=ft.Column(spacing=3, controls=[
-                ft.Text(f"{i + 1}. {it['prompt'][:22]}", size=9 * s,
+                ft.Text(chip_label, size=9 * s,
                         color=TXT, font_family=MONO),
                 ft.Row(spacing=2, controls=[
                     ft.IconButton(ft.Icons.CHEVRON_LEFT,
@@ -1624,7 +1635,9 @@ class App:
         total = len(combined) / float(config.SAMPLE_RATE)
         rms_val = audio_utils.rms(combined)
         first_prompt = (live_lanes[0][0].get("prompt") or "").strip()
-        desc = f"TIMELINE ({total_chips}): {first_prompt[:48]}"
+        # full prompt in the DB row (display truncation happens at render
+        # time — save must not lose data, 2026-12-05 report)
+        desc = f"TIMELINE ({total_chips}): {first_prompt}"
         with self._db_lock:
             cid = history_store.add_clip(
                 self.hist, desc,
@@ -2253,7 +2266,11 @@ class App:
             else:
                 shutil.copy2(path, durable)
             job = self._job or {}
-            prompt = (job.get("prompt") or "")[:80]
+            # full prompt, NO truncation (2026-12-05 'prompt gets cut
+            # off' report): the DB row is the source of truth the history
+            # label, tooltip, and PLAY-restore all read — an [:80] cap
+            # here lost the tail of every long prompt permanently.
+            prompt = (job.get("prompt") or "")
             if job.get("voice"):
                 # kokoro voice clip (t2): voice params, no seed — the
                 # "duration" was measured from the wav in _voice_result
