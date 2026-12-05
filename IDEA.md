@@ -687,3 +687,45 @@ RSS of 1.07 GB was measured in m3); 90 s / 120 s generates (m1 verified
 up to 60 s exact-duration; the 120 s cap traces to
 sample_size/sample_rate, not a live generate here); cfg 3.0 through the
 app path (m1 measured it standalone: no clip pathology).
+
+## 18. History-collision fix (2026-12-05)
+
+**Report:** PLAY on a HISTORY row sounded like the WORKBENCH clip.
+
+**[VERIFIED] root cause (two mechanisms, both fixed):**
+
+1. **Filename collision.** The engine CLIs named outputs
+   `sha256(prompt|seed|i)[:12]` — duration/steps/cfg were NOT in the
+   hash. Re-rolling the same prompt+seed at a different duration (the
+   live DB shows rows 105/106: "a low deep humming sound…" @ 2.0 s then
+   @ 3.0 s, MOSS seed 478198) produced the IDENTICAL filename, so the
+   re-roll clobbered the `.cache` wav AND the `.projects/library/` copy
+   the older history row pointed at. Evidence: both rows share one
+   library path; that file is 288 044 B = exactly 3.0 s @ 48 kHz mono,
+   md5-identical to the 10:30 cache file — i.e. the newer take. The
+   older row's 2 s audio is gone (overwritten pre-fix; unrecoverable).
+   Fix: tag = `sha256(prompt|seed|i|dur|steps|cfg)` in all three CLIs
+   (`engine_cli.py`, `engine_cli_moss.py`, `engine_cli_music.py`).
+   Live proof: same prompt+seed at 1 s and 2 s through the real
+   `engine_cli.py` host → two distinct files
+   (`sfx_424242_00_0a0c25abb9ec.wav` / `…_b39c83189fe6.wav`).
+   Old filenames keep working (history stores absolute paths); only new
+   generates change naming.
+2. **Orphaned playback bleed.** `from_history()` / `generate()` replaced
+   `self.rows` without `.stop()`-ing the old rows, so an `afplay` child
+   kept sounding under the next clip. Fix: `_clear_rows()` (stop-then-
+   clear) used by generate, the kokoro voice path, and `from_history`.
+
+**Defense in depth:** `hist_row()` now refuses to clobber an existing
+library wav — identical content reuses the copy, different content is
+parked under `name~1.ext`, so an older history row can never lose its
+audio to a same-name re-roll again.
+
+**[VERIFIED] tests:** `scripts/test_history_collision.py` (20 checks:
+MOSS run_job fake-pipe filename uniqueness + determinism, all-3-CLI tag
+source scan, hist_row collision guard incl. identical-content reuse,
+from_history stop-old-rows + fake-Popen proof the HISTORY wav is the one
+played, _clear_rows kills playback) — ALL PASS; battery re-run green
+(test_ui_regressions, test_timeline_combine, test_multilane_combine,
+test_music_integration 23/23, test_voice_client, test_voice_presets,
+test_timeline_ui, test_kokoro_ui, test_resize_ui).

@@ -98,8 +98,12 @@ def run_job(pipe, job):
                      num_inference_steps=steps, cfg_scale=cfg_scale,
                      seed=seed, negative_prompt=negative_prompt,
                      progress_bar_cmd=_noop_progress)
+        # dur/steps/cfg ride in the tag (2026-12-05 collision fix): the
+        # same prompt+seed at a different duration used to reuse the
+        # filename and clobber earlier takes on disk + in library/.
         tag = hashlib.sha256(
-            f"{prompt}|{seed}|{i}".encode()).hexdigest()[:12]
+            f"{prompt}|{seed}|{i}|{dur:g}|{steps}|{cfg_scale:g}"
+            .encode()).hexdigest()[:12]
         path = os.path.join(out_dir, f"moss_{seed}_{i:02d}_{tag}.wav")
         audio_utils.save_wav(path, _to_wav_shape(audio),
                              config.MOSS_SAMPLE_RATE)

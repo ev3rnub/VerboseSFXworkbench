@@ -210,9 +210,11 @@ def run_job(model, job, ta, rms, read_wav_mono):
     clips = []
     for i, take in enumerate(takes):
         # variant index goes into BOTH the hash and the filename: mode A
-        # shares one seed, so seed+prompt alone collide across variants
+        # shares one seed, so seed+prompt alone collide across variants.
+        # dur/steps/cfg ride in the tag too (2026-12-05 collision fix).
         tag = hashlib.sha256(
-            f"{prompt}|{seeds[i]}|{i}".encode()).hexdigest()[:12]
+            f"{prompt}|{seeds[i]}|{i}|{dur:g}|{steps}|{cfg_scale:g}"
+            .encode()).hexdigest()[:12]
         path = os.path.join(out_dir, f"music_{seeds[i]}_{i:02d}_{tag}.wav")
         x = take.detach().cpu().contiguous()
         if x.ndim == 1:

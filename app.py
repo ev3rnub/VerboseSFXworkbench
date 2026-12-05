@@ -171,6 +171,24 @@ MUSIC_TOOLTIP = ("Cinematic music recipe (m1 probe-verified): genre + mood + BPM
                  "tokens are honored as conditioning text.")
 
 
+def _same_file(a, b):
+    """Byte-identity check (size first, then content) for the library
+    collision guard in hist_row — identical content means the durable
+    copy already IS this audio, so reuse instead of re-copying."""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                ca, cb = fa.read(1 << 20), fb.read(1 << 20)
+                if ca != cb:
+                    return False
+                if not ca:
+                    return True
+    except OSError:
+        return False
+
+
 class ClipRow:
     """One generated clip: play/stop transport + waveform + file name."""
 
@@ -2033,6 +2051,18 @@ class App:
         if msg:
             self.toast(msg)
 
+    def _clear_rows(self):
+        """Stop every workbench row, then clear the list. Dropping rows
+        WITHOUT .stop() orphans their afplay children, which keep
+        sounding under whatever is played next (2026-12-05: 'history
+        play sounds like the workbench clip' bleed)."""
+        for r in self.rows:
+            try:
+                r.stop()
+            except Exception:
+                pass
+        self.rows = []
+
     def generate(self, event=None):
         prompt = (self.prompt.value or "").strip()
         if not prompt:
@@ -2048,7 +2078,7 @@ class App:
         dur, steps, n, mode, seeds, cfg = self.read_settings()
         self._job = {"prompt": prompt, "dur": dur, "steps": steps,
                      "n": n, "seeds": seeds, "mode": mode, "cfg": cfg}
-        self.rows = []
+        self._clear_rows()
         self.page.run_thread(self.refresh)
         self.set_busy(True, f"queued · {prompt[:44]}")
         self.engine.enqueue({
@@ -2087,7 +2117,7 @@ class App:
             speed = 1.0
         stamp = time.strftime("%Y%m%d_%H%M%S")
         out_path = os.path.join(config.CACHE_DIR, f"voice_{stamp}.wav")
-        self.rows = []
+        self._clear_rows()
         self.page.run_thread(self.refresh)
         self.set_busy(True, f"synthesizing · {voice} · {speed_label}")
         self.page.run_thread(self._voice_worker, token, prompt, voice,
@@ -2143,7 +2173,7 @@ class App:
             return
         self._job = {"prompt": prompt, "voice": voice, "speed": speed,
                      "dur": dur}
-        self.rows = []
+        self._clear_rows()
         self.page.run_thread(self.refresh)
         self._add_clip(path, rms_val, False)
         self.set_busy(False)
@@ -2203,10 +2233,25 @@ class App:
             lib = os.path.join(config.PROJECTS_DIR, "library")
             os.makedirs(lib, exist_ok=True)
             durable = os.path.join(lib, os.path.basename(path))
-            if os.path.abspath(path) != os.path.abspath(durable):
-                shutil.copy2(path, durable)
-            else:
+            if os.path.abspath(path) == os.path.abspath(durable):
                 durable = path
+            elif os.path.exists(durable):
+                # collision guard (2026-12-05 history bug): a library wav
+                # with this name already exists — it may be the audio an
+                # OLDER history row points at, so never clobber it. If the
+                # content is identical, reuse it; otherwise park the new
+                # take under a uniquified name.
+                if _same_file(path, durable):
+                    pass
+                else:
+                    stem, ext = os.path.splitext(durable)
+                    n = 1
+                    while os.path.exists(f"{stem}~{n}{ext}"):
+                        n += 1
+                    durable = f"{stem}~{n}{ext}"
+                    shutil.copy2(path, durable)
+            else:
+                shutil.copy2(path, durable)
             job = self._job or {}
             prompt = (job.get("prompt") or "")[:80]
             if job.get("voice"):
@@ -2304,6 +2349,11 @@ class App:
             except Exception:
                 pass
         if path and os.path.isfile(path):
+            # stop the CURRENT workbench rows first: dropping them without
+            # .stop() orphans their afplay children, which keep sounding
+            # under the history clip (the "history play sounds like the
+            # workbench clip" report, 2026-12-05)
+            self._clear_rows()
             self.rows = [ClipRow(self, path, rms)]
             self.page.run_thread(self.refresh)
             if play:

@@ -183,7 +183,9 @@ Every generated clip lands in **HISTORY** (durable copy in
 in Finder), **✕** (delete row + wav). The trash icon in the panel header
 wipes all rows — two clicks: the first arms it (red, 4 s fuse). Rows show a
 model-generated title when one exists (see *Auto titles*); hover for the
-full prompt.
+full prompt. PLAY on a history row stops whatever the workbench is
+playing first, and a library wav is never overwritten by a re-roll —
+a colliding name parks the new take as `name~1.wav` (see IDEA.md §18).
 
 ### Timeline (chaining clips)
 
@@ -434,6 +436,13 @@ normal runs).
   three prompt families at 30 s, N=4 each, through the real CLI host;
   per-variant stats + best-clip selection into
   `.projects/library/cinematic/`.
+- `scripts/test_history_collision.py` — regression test for the
+  2026-12-05 history bug (PLAY on a HISTORY row sounded like the
+  WORKBENCH clip): engine tag hashes now include dur/steps/cfg so a
+  re-roll can never reuse an existing filename; `hist_row` refuses to
+  clobber a library wav (different content → `name~1.ext`, identical →
+  reuse); rows are stopped before replacement (`_clear_rows`). Stub-page
+  harness, fake pipe + fake Popen — no engine, no audio, no network.
 
 ## AI Assistance
 
