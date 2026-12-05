@@ -167,7 +167,18 @@ attribute is kept as an alias for lane 1 so pre-t6 UI code keeps working.
 Lane ops: `_lane_add()` (cap 6, toast at cap), `_lane_remove(i)` (drops the
 lane + its chips; files stay on disk/history), `_tl_add(path, prompt, lane=0)`.
 SAVE history params gain `"lanes": k`; the `TIMELINE(n)` desc count stays the
-total chip count. The lane-row UI (+LANE / per-lane drop targets) lands in t7.
+total chip count.
+
+Since t7 the band is a **vertically scrolling column of lane rows**: each row
+has a small header (`LANE n · k clips · Xs`) with an ✕ that drops that lane
+(chips leave the timeline, files stay in history; the last lane is cleared
+instead of removed), and a horizontally scrolling chip strip that is its own
+`DragTarget` (group `sfx-clip`) — a drop lands in **that** lane. The header
+gains a **+ LANE** button; click-to-add from history still lands in lane 1.
+The card keeps its fixed 150 px height (the lane column scrolls inside it —
+a taller card measurably clipped the SEED row in the 1280×800 oracle shot).
+Chip ◀ ▶ / ✕ act within their own lane only; cross-lane moves are a parking
+lot. Tests: `scripts/test_timeline_ui.py` (stub-page harness, 6 groups).
 
 ### Auto titles
 

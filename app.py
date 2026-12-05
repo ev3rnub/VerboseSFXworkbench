@@ -608,13 +608,20 @@ class App:
                       vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
         # ---------- timeline (bottom band, full window width) ----------
-        self.tl_total_lbl = ft.Text("0.0s · 0 clip(s)", size=10, color=MUT,
-                                    font_family=MONO)
-        self.tl_strip = ft.DragTarget(
-            content=ft.Row(spacing=6, height=92, scroll=ft.ScrollMode.AUTO,
-                           vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            group="sfx-clip",
-            on_accept=lambda e: self._tl_on_drop(e))
+        # t7: the band is a VERTICALLY scrolling column of LANE ROWS. The
+        # card keeps its FIXED height (150) — the lane column scrolls
+        # inside it, so 2..MAX_LANES lanes never clip the band or squeeze
+        # the columns above it (a taller card measurably clipped the SEED
+        # row in the 1280x800 oracle shot).
+        self.tl_total_lbl = ft.Text("0 lanes · 0 clips · 0.0s", size=10,
+                                    color=MUT, font_family=MONO)
+        self.lane_rows = ft.Column(spacing=4, expand=True,
+                                   scroll=ft.ScrollMode.AUTO)
+        self.tl_add_lane_btn = ft.FilledTonalButton(
+            content=ft.Text("+ LANE", size=10, font_family=MONO),
+            width=70, height=30, style=BTN_STYLE,
+            on_click=lambda e: self._lane_add(),
+            tooltip=f"Add an empty lane (cap {App.MAX_LANES})")
         self.tl_preview_btn = ft.FilledTonalButton(
             content=ft.Text("PREVIEW", size=10, font_family=MONO),
             width=84, height=30, style=BTN_STYLE,
@@ -644,11 +651,11 @@ class App:
                             font_family=MONO),
                     self.tl_total_lbl,
                     ft.Container(expand=True),
-                    self.tl_preview_btn, self.tl_save_btn,
-                    self.tl_clear_btn],
+                    self.tl_add_lane_btn, self.tl_preview_btn,
+                    self.tl_save_btn, self.tl_clear_btn],
                     spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                self.tl_strip]))
+                self.lane_rows]))
         self.page.padding = 0
         self.page.add(ft.Column(controls=[band, self.timeline_card],
                                 spacing=0, expand=True))
@@ -717,7 +724,9 @@ class App:
                     btn.content.size = 11 * s
             # timeline buttons were missing from the scale loop — fixed
             # widths at any window size made their labels wrap/clip
-            for btn, bw in ((self.tl_preview_btn, 84), (self.tl_save_btn, 70),
+            for btn, bw in ((self.tl_add_lane_btn, 70),
+                            (self.tl_preview_btn, 84),
+                            (self.tl_save_btn, 70),
                             (self.tl_clear_btn, 70)):
                 btn.height = 30 * s
                 btn.width = bw * s
@@ -803,7 +812,8 @@ class App:
                 expand=True,
                 on_tap=lambda e, p=path, t=prompt: self._tl_add(p, t),
                 tooltip=(f"{raw_prompt}\n\n" if title else "")
-                        + "click = add to timeline · drag the row = chain it",
+                        + "click = add to lane 1 · drag the row onto a "
+                        "lane to chain it",
                 content=ft.Text(("✗ " if not ok else "") + (title or prompt),
                                  size=10 * s,
                                  color=MUT if not ok else TXT,
@@ -931,13 +941,18 @@ class App:
         self.toast(f"lane removed ({dropped} clip(s) — files untouched)")
         return True
 
-    def _tl_on_drop(self, e):
+    def _tl_on_drop(self, e, lane=0):
         """DragTarget on_accept: flet 1.1.4 Draggable has no data field,
-        so the payload rides on the source control (event.src._payload)."""
+        so the payload rides on the source control (event.src._payload).
+
+        t7: every lane's chip area is its own DragTarget and binds the
+        lane index into the handler (closure) — a drop lands in THAT
+        lane. lane defaults to 0 (lane 1) for direct/test callers."""
         src = getattr(e, "src", None)
         payload = getattr(src, "_payload", None) if src is not None else None
         if payload:
-            self._tl_add(payload.get("path"), payload.get("prompt", ""))
+            self._tl_add(payload.get("path"), payload.get("prompt", ""),
+                         lane=lane)
 
     def _tl_add(self, path, prompt, lane=0):
         if not path or not os.path.isfile(path):
@@ -960,21 +975,33 @@ class App:
         self.toast(f"+ timeline lane {lane + 1}: {n_lane} clip(s), "
                    f"{self._tl_total():.1f}s total")
 
-    def _tl_remove(self, i):
-        if 0 <= i < len(self.timeline_items):
-            self.timeline_items.pop(i)
+    def _tl_remove(self, i, lane=0):
+        """t7: chip x moves WITHIN its own lane (cross-lane moves are a
+        parking lot). lane defaults to 0 for pre-t7 callers/tests."""
+        if not (0 <= lane < len(self.lanes)):
+            return
+        if 0 <= i < len(self.lanes[lane]):
+            self.lanes[lane].pop(i)
             self._render_timeline()
 
-    def _tl_move(self, i, d):
+    def _tl_move(self, i, d, lane=0):
+        """t7: < > reorder within one lane only."""
+        if not (0 <= lane < len(self.lanes)):
+            return
+        items = self.lanes[lane]
         j = i + d
-        if (0 <= i < len(self.timeline_items)
-                and 0 <= j < len(self.timeline_items)):
-            (self.timeline_items[i], self.timeline_items[j]) = \
-                (self.timeline_items[j], self.timeline_items[i])
+        if 0 <= i < len(items) and 0 <= j < len(items):
+            (items[i], items[j]) = (items[j], items[i])
             self._render_timeline()
 
-    def _tl_clear(self):
-        self.timeline_items = []
+    def _tl_clear(self, lane=None):
+        """CLEAR button (no lane arg) = every lane. lane=<i> = that lane
+        only (future per-lane controls; the band button stays all-lane)."""
+        if lane is None:
+            for items in self.lanes:
+                items.clear()
+        elif 0 <= lane < len(self.lanes):
+            self.lanes[lane].clear()
         self._render_timeline()
 
     def _tl_total(self):
@@ -986,51 +1013,102 @@ class App:
     def _tl_chip_count(self):
         return sum(len(lane) for lane in self.lanes)
 
-    def _render_timeline(self):
+    def _tl_chip(self, i, it, lane=0):
+        """One timeline chip — design unchanged from pre-t7 (prompt label,
+        dur, < > move, x remove). t7: the buttons act on THIS chip's own
+        lane (lane arg), never on a global flat list."""
         s = self._scale
-        chips = []
-        if not self.timeline_items:
-            chips.append(ft.Container(
-                content=ft.Text("Drag a history clip here — or click its "
-                                "prompt to add. SAVE chains them into one "
-                                "wav.",
-                                size=10 * s, color=MUT, font_family=MONO),
-                padding=ft.Padding.symmetric(vertical=10, horizontal=8),
+        return ft.Container(
+            width=170 * s,
+            padding=ft.Padding.symmetric(vertical=8, horizontal=6),
+            bgcolor=PANEL,
+            border=ft.Border.all(1, BORDER), border_radius=6,
+            content=ft.Column(spacing=3, controls=[
+                ft.Text(f"{i + 1}. {it['prompt'][:22]}", size=9 * s,
+                        color=TXT, font_family=MONO),
+                ft.Row(spacing=2, controls=[
+                    ft.IconButton(ft.Icons.CHEVRON_LEFT,
+                                  icon_size=13 * s, icon_color=MUT,
+                                  on_click=lambda e, k=i, ln=lane:
+                                  self._tl_move(k, -1, ln)),
+                    ft.Text(f"{it['dur']:.1f}s", size=8 * s, color=MUT,
+                            font_family=MONO),
+                    ft.IconButton(ft.Icons.CHEVRON_RIGHT,
+                                  icon_size=13 * s, icon_color=MUT,
+                                  on_click=lambda e, k=i, ln=lane:
+                                  self._tl_move(k, 1, ln)),
+                    ft.IconButton(ft.Icons.CLOSE, icon_size=13 * s,
+                                  icon_color="#FF5555",
+                                  on_click=lambda e, k=i, ln=lane:
+                                  self._tl_remove(k, ln)),
+                ],
+                    alignment=ft.MainAxisAlignment.CENTER),
+            ]))
+
+    def _tl_lane_row(self, i):
+        """t7: one lane row = header ("LANE n · k clips · Xs" + small x)
+        + a horizontally scrolling chip Row wrapped in THIS lane's own
+        DragTarget (group "sfx-clip", same group as the history
+        Draggables). The lane index is captured in the on_accept
+        closure so a drop lands in this lane; the payload rides on the
+        source control (flet 1.1.4 Draggable has no data field)."""
+        s = self._scale
+        chips = self.lanes[i] if i < len(self.lanes) else []
+        chip_ctrls = [self._tl_chip(k, it, i) for k, it in enumerate(chips)]
+        if not chips:
+            chip_ctrls.append(ft.Container(
+                content=ft.Text(
+                    "Drop clips here — or click a history row (lands in "
+                    "lane 1).",
+                    size=9 * s, color=MUT, font_family=MONO),
+                padding=ft.Padding.symmetric(vertical=8, horizontal=8),
                 bgcolor="#1A1814",
                 border=ft.Border.all(1, BORDER), border_radius=6))
-        for i, it in enumerate(self.timeline_items):
-            chips.append(ft.Container(
-                width=170 * s,
-                padding=ft.Padding.symmetric(vertical=8, horizontal=6),
-                bgcolor=PANEL,
-                border=ft.Border.all(1, BORDER), border_radius=6,
-                content=ft.Column(spacing=3, controls=[
-                    ft.Text(f"{i + 1}. {it['prompt'][:22]}", size=9 * s,
-                            color=TXT, font_family=MONO),
-                    ft.Row(spacing=2, controls=[
-                        ft.IconButton(ft.Icons.CHEVRON_LEFT,
-                                      icon_size=13 * s, icon_color=MUT,
-                                      on_click=lambda e, k=i:
-                                      self._tl_move(k, -1)),
-                        ft.Text(f"{it['dur']:.1f}s", size=8 * s, color=MUT,
-                                font_family=MONO),
-                        ft.IconButton(ft.Icons.CHEVRON_RIGHT,
-                                      icon_size=13 * s, icon_color=MUT,
-                                      on_click=lambda e, k=i:
-                                      self._tl_move(k, 1)),
-                        ft.IconButton(ft.Icons.CLOSE, icon_size=13 * s,
-                                      icon_color="#FF5555",
-                                      on_click=lambda e, k=i:
-                                      self._tl_remove(k)),
-                    ],
-                        alignment=ft.MainAxisAlignment.CENTER),
-                ])))
+        strip = ft.Row(spacing=6, height=84, scroll=ft.ScrollMode.AUTO,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                       controls=chip_ctrls)
+        target = ft.DragTarget(
+            content=strip, group="sfx-clip",
+            on_accept=lambda e, ln=i: self._tl_on_drop(e, lane=ln))
+        last = len(self.lanes) <= 1
+        # IconButton (not a Text-content button): flet 1.1.4 Button has no
+        # text_size — content controls pass through, so the icon carries
+        # the scaled size. on_click -> _lane_remove (last lane clears).
+        x_btn = ft.IconButton(
+            ft.Icons.CLOSE, icon_size=11 * s, icon_color=MUT,
+            width=26 * s, height=22 * s,
+            on_click=lambda e, k=i: self._lane_remove(k),
+            tooltip=("clear lane 1 — chips drop out of the timeline, "
+                     "files stay in history" if last else
+                     f"remove lane {i + 1} — drops its chips, files stay "
+                     "in history"))
+        header = ft.Row(
+            controls=[
+                ft.Text(f"LANE {i + 1} · {len(chips)} "
+                        f"{'clip' if len(chips) == 1 else 'clips'} · "
+                        f"{sum(float(it.get('dur') or 0.0) for it in chips):.1f}s",
+                        size=9 * s, color=MUT, font_family=MONO),
+                ft.Container(expand=True),
+                x_btn],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        return ft.Column(spacing=2, controls=[header, target])
+
+    def _render_timeline(self):
+        """t7: rebuild EVERY lane row (cheap — chips are few and the
+        card band is small). All per-chip / per-lane controls are sized
+        from self._scale right here, so a scale change re-renders them
+        scaled (the header texts and chip buttons carry scaled sizes)."""
+        rows = [self._tl_lane_row(i) for i in range(len(self.lanes))]
         try:
-            self.tl_strip.content.controls = chips
+            self.lane_rows.controls = rows
+            n_lanes = len(self.lanes)
             self.tl_total_lbl.value = (
-                f"{self._tl_total():.1f}s · {self._tl_chip_count()} "
-                "clip(s)")
-            self.tl_strip.update()
+                f"{n_lanes} {'lane' if n_lanes == 1 else 'lanes'} · "
+                f"{self._tl_chip_count()} "
+                f"{'clip' if self._tl_chip_count() == 1 else 'clips'} · "
+                f"{self._tl_total():.1f}s")
+            self.lane_rows.update()
             self.tl_total_lbl.update()
         except Exception:
             pass

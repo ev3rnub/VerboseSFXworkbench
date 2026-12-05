@@ -392,6 +392,14 @@ All offline-safe test suites pass (no torch, no flet, no engine needed):
   `_tl_combine(flat)` backward-compat parity, lane ops (add/cap/remove/routing,
   `timeline_items` property alias), SAVE flow (params `lanes==2`, duration ==
   max lane len, desc count == total chips, scaled toast), PREVIEW flow.
+- `scripts/test_timeline_ui.py` — t7 lane-row UI (stub-page harness): boot
+  renders 1 lane with the correct header, +LANE adds a rendered lane, drops
+  on a lane's own DragTarget land in that lane (fake event with
+  `src._payload`), chip ◀ ▶ / ✕ are lane-scoped, history click-to-add lands
+  in lane 1, lane ✕ removes the lane (last lane clears + toast, files stay),
+  SAVE on 2 populated lanes writes the combined wav with params `lanes==2`,
+  and apply_scale resizes the new lane controls (+LANE button, lane headers,
+  lane-x IconButtons, chips).
 - `scripts/test_ui_regressions.py` — source-scan guards for flet 1.1.4
   landmines: tuple padding, silent `.on_change` no-ops, CanvasKit gray slabs,
   nonexistent `ft.border.*` functions.
